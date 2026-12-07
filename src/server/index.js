@@ -1,0 +1,198 @@
+// HTTP + WebSocket server. Start with: npm start
+import http from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { extname, join, normalize, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { WebSocketServer } from 'ws';
+import { openDb } from './db.js';
+import {
+  hashPassword, verifyPassword, newToken, parseCookies, sessionCookie, rateLimiter, USERNAME_RE, SESSION_TTL,
+} from './auth.js';
+import { TableManager } from './tables.js';
+import { GameError } from '../engine/game.js';
+import { DEFAULT_RULES } from '../engine/rules.js';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const PUBLIC = join(ROOT, 'public');
+
+export function createServer(opts = {}) {
+  const config = {
+    port: Number(process.env.PORT || 3000),
+    dbFile: process.env.DB_FILE || join(ROOT, 'data', 'mahjong.db'),
+    cookieSecure: process.env.COOKIE_SECURE === '1',
+    turnSeconds: Number(process.env.TURN_SECONDS || 25),
+    claimSeconds: Number(process.env.CLAIM_SECONDS || 10),
+    botDelayMs: Number(process.env.BOT_DELAY_MS || 700),
+    nextHandSeconds: Number(process.env.NEXT_HAND_SECONDS || 20),
+    awaySeconds: Number(process.env.AWAY_SECONDS || 15),
+    rankedWithBots: process.env.RANKED_WITH_BOTS === '1',
+    // Sites allowed to show the game inside a page (for example a Shopify store page).
+    frameAncestors: process.env.FRAME_ANCESTORS || "'self'",
+    rules: DEFAULT_RULES,
+    ...opts,
+  };
+  const db = openDb(config.dbFile);
+  db.purgeSessions();
+
+  const sockets = new Map(); // userId -> Set<ws>
+  const sendTo = (userId, msg) => {
+    const data = JSON.stringify(msg);
+    for (const ws of sockets.get(userId) || []) if (ws.readyState === 1) ws.send(data);
+  };
+  const broadcastLobby = (msg) => {
+    const data = JSON.stringify(msg);
+    for (const set of sockets.values()) for (const ws of set) if (ws.readyState === 1) ws.send(data);
+  };
+  const tables = new TableManager({ sendTo, broadcastLobby, db, config });
+
+  const authLimit = rateLimiter(20, 60_000);
+
+  const json = (res, status, body, headers = {}) => {
+    res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers });
+    res.end(JSON.stringify(body));
+  };
+  const readBody = (req) => new Promise((resolve, reject) => {
+    let data = '';
+    req.on('data', (c) => { data += c; if (data.length > 10_000) req.destroy(); });
+    req.on('end', () => { try { resolve(data ? JSON.parse(data) : {}); } catch { reject(new Error('Bad JSON')); } });
+    req.on('error', reject);
+  });
+  const currentUser = (req) => db.sessionUser(parseCookies(req.headers.cookie).sid);
+  const ipOf = (req) => req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress;
+
+  const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
+
+  async function handle(req, res) {
+    const url = new URL(req.url, 'http://x');
+    const p = url.pathname;
+
+    if (p === '/api/register' || p === '/api/login') {
+      if (req.method !== 'POST') return json(res, 405, { error: 'POST only' });
+      if (!authLimit(ipOf(req))) return json(res, 429, { error: 'Too many attempts. Wait a minute and try again.' });
+      const body = await readBody(req);
+      const username = String(body.username || '').trim();
+      const password = String(body.password || '');
+      if (p === '/api/register') {
+        if (!USERNAME_RE.test(username)) return json(res, 400, { error: 'Username must be 3-16 letters, numbers or underscores.' });
+        if (password.length < 6) return json(res, 400, { error: 'Password must be at least 6 characters.' });
+        if (db.userByName(username)) return json(res, 409, { error: 'That username is taken.' });
+        const id = db.createUser(username, await hashPassword(password));
+        const token = newToken();
+        db.createSession(token, id, SESSION_TTL);
+        return json(res, 200, { user: { id, username } }, { 'Set-Cookie': sessionCookie(token, config.cookieSecure) });
+      }
+      const u = db.userByName(username);
+      if (!u || !(await verifyPassword(password, u.pass_hash))) return json(res, 401, { error: 'Wrong username or password.' });
+      const token = newToken();
+      db.createSession(token, u.id, SESSION_TTL);
+      return json(res, 200, { user: { id: u.id, username: u.username } }, { 'Set-Cookie': sessionCookie(token, config.cookieSecure) });
+    }
+    if (p === '/api/logout') {
+      const sid = parseCookies(req.headers.cookie).sid;
+      if (sid) db.deleteSession(sid);
+      return json(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie('', config.cookieSecure, 0) });
+    }
+    if (p === '/api/me') {
+      const u = currentUser(req);
+      if (!u) return json(res, 401, { error: 'Not signed in' });
+      return json(res, 200, { user: u, ...db.profile(u.id) });
+    }
+    if (p === '/api/leaderboard') {
+      return json(res, 200, { rows: db.leaderboard(url.searchParams.get('sort') || 'points') });
+    }
+    if (p === '/api/rules') {
+      return json(res, 200, { rules: config.rules });
+    }
+
+    // Static files
+    if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { error: 'Method not allowed' });
+    const file = normalize(join(PUBLIC, p === '/' ? 'index.html' : p));
+    if (!file.startsWith(PUBLIC)) return json(res, 403, { error: 'Forbidden' });
+    try {
+      const data = await readFile(file);
+      const headers = { 'Content-Type': MIME[extname(file)] || 'application/octet-stream' };
+      if (extname(file) === '.html') headers['Content-Security-Policy'] = `frame-ancestors ${config.frameAncestors}`;
+      res.writeHead(200, headers);
+      res.end(data);
+    } catch {
+      json(res, 404, { error: 'Not found' });
+    }
+  }
+
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch((e) => {
+      console.error(e);
+      if (!res.headersSent) json(res, 500, { error: 'Server error' });
+    });
+  });
+
+  const wss = new WebSocketServer({ noServer: true });
+  server.on('upgrade', (req, socket, head) => {
+    if (new URL(req.url, 'http://x').pathname !== '/ws') return socket.destroy();
+    const user = currentUser(req);
+    if (!user) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      return socket.destroy();
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, user));
+  });
+
+  wss.on('connection', (ws, user) => {
+    if (!sockets.has(user.id)) sockets.set(user.id, new Set());
+    sockets.get(user.id).add(ws);
+    ws.isAlive = true;
+    ws.on('pong', () => { ws.isAlive = true; });
+    ws.send(JSON.stringify({ t: 'hello', user, rules: { minimumByRound: config.rules.minimumByRound } }));
+    ws.send(JSON.stringify({ t: 'lobby', tables: tables.lobbyList() }));
+    tables.connected(user);
+
+    ws.on('message', (raw) => {
+      let msg;
+      try { msg = JSON.parse(raw); } catch { return; }
+      try {
+        switch (msg.t) {
+          case 'createTable': tables.createTable(user, msg); break;
+          case 'join': tables.join(user, msg.tableId); break;
+          case 'leave': tables.leave(user); ws.send(JSON.stringify({ t: 'table', table: null })); break;
+          case 'addBot': tables.addBot(user, msg.tableId); break;
+          case 'removeSeat': tables.removeSeat(user, msg.tableId, Number(msg.seat)); break;
+          case 'start': tables.start(user); break;
+          case 'act': tables.act(user, msg.action); break;
+          case 'chat': tables.chat(user, msg.text); {
+            const t = tables.tables.get(tables.userTable.get(user.id));
+            if (t) tables.pushTable(t);
+          } break;
+          default: break;
+        }
+      } catch (e) {
+        if (!(e instanceof GameError)) console.error(e);
+        ws.send(JSON.stringify({ t: 'error', message: e instanceof GameError ? e.message : 'Something went wrong' }));
+      }
+    });
+
+    ws.on('close', () => {
+      const set = sockets.get(user.id);
+      set?.delete(ws);
+      if (!set || set.size === 0) {
+        sockets.delete(user.id);
+        tables.disconnected(user);
+      }
+    });
+  });
+
+  const heartbeat = setInterval(() => {
+    for (const ws of wss.clients) {
+      if (!ws.isAlive) { ws.terminate(); continue; }
+      ws.isAlive = false;
+      ws.ping();
+    }
+  }, 30_000);
+  server.on('close', () => clearInterval(heartbeat));
+
+  return { server, db, tables, config };
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === normalize(process.argv[1])) {
+  const { server, config } = createServer();
+  server.listen(config.port, () => console.log(`Mahjong server on http://localhost:${config.port}`));
+}

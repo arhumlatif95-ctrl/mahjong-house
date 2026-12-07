@@ -1,0 +1,24 @@
+{
+  "name": "mahjong",
+  "version": "1.0.0",
+  "description": "Live multiplayer Taiwanese mahjong with house scoring, accounts and leaderboards",
+  "main": "index.js",
+  "directories": {
+    "test": "test"
+  },
+  "scripts": {
+    "test": "node --no-warnings --test test/*.test.js",
+    "start": "node --no-warnings src/server/index.js",
+    "simulate": "node --no-warnings scripts/simulate.js 300"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "ws": "^8.23.1"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.5"
+  }
+}

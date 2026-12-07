@@ -1,0 +1,148 @@
+// End-to-end: four real accounts connect over WebSockets, play a full ranked
+// match, and the result lands on the leaderboard.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import WebSocket from 'ws';
+import { createServer } from '../src/server/index.js';
+
+async function start() {
+  const app = createServer({
+    port: 0, dbFile: ':memory:', botDelayMs: 1, nextHandSeconds: 0.05, turnSeconds: 5, claimSeconds: 5, awaySeconds: 1,
+  });
+  await new Promise((r) => app.server.listen(0, r));
+  const base = `http://localhost:${app.server.address().port}`;
+  return { app, base };
+}
+
+async function register(base, username) {
+  const res = await fetch(`${base}/api/register`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password: 'pass1234' }) });
+  assert.equal(res.status, 200);
+  return res.headers.get('set-cookie').split(';')[0];
+}
+
+function client(base, cookie) {
+  const ws = new WebSocket(base.replace('http', 'ws') + '/ws', { headers: { cookie } });
+  const c = { ws, table: null, lobby: [], errors: [], waiters: [] };
+  ws.on('message', (raw) => {
+    const m = JSON.parse(raw);
+    if (m.t === 'table') c.table = m.table;
+    if (m.t === 'lobby') c.lobby = m.tables;
+    if (m.t === 'error') c.errors.push(m.message);
+    for (const w of c.waiters.splice(0)) w();
+    c.onUpdate?.();
+  });
+  c.send = (msg) => ws.send(JSON.stringify(msg));
+  c.ready = new Promise((r) => ws.on('open', r));
+  c.until = async (pred, ms = 20000) => {
+    const end = Date.now() + ms;
+    while (!pred()) {
+      if (Date.now() > end) throw new Error('timeout waiting');
+      await new Promise((r) => { c.waiters.push(r); setTimeout(r, 50); });
+    }
+  };
+  return c;
+}
+
+/** A naive player: wins when it can, otherwise discards its newest tile and passes on claims. */
+function autoplay(c) {
+  c.onUpdate = () => {
+    const t = c.table;
+    const hv = t?.hand;
+    if (!hv || t.status !== 'playing') return;
+    if (hv.phase === 'ended') {
+      if (!t.ready.includes(t.mySeat)) c.send({ t: 'act', action: { type: 'ready' } });
+      return;
+    }
+    const o = hv.options;
+    if (!o) return;
+    const key = JSON.stringify([hv.handNumber, hv.phase, hv.turn, hv.wallRemaining, hv.claim?.tile, o.kind]);
+    if (c.lastKey === key) return;
+    c.lastKey = key;
+    if (o.win) return c.send({ t: 'act', action: { type: 'win' } });
+    if (o.kind === 'claim') return c.send({ t: 'act', action: { type: 'pass' } });
+    const tile = hv.lastDrawTile ?? o.discard[0];
+    c.send({ t: 'act', action: { type: 'discard', tile } });
+  };
+}
+
+test('rejects websocket without a session', async () => {
+  const { app, base } = await start();
+  const ws = new WebSocket(base.replace('http', 'ws') + '/ws');
+  const code = await new Promise((r) => { ws.on('error', () => r('err')); ws.on('open', () => r('open')); });
+  assert.equal(code, 'err');
+  app.server.close();
+});
+
+test('register validation and login', async () => {
+  const { app, base } = await start();
+  const bad = await fetch(`${base}/api/register`, { method: 'POST', body: JSON.stringify({ username: 'a', password: 'x' }) });
+  assert.equal(bad.status, 400);
+  await register(base, 'mei');
+  const dup = await fetch(`${base}/api/register`, { method: 'POST', body: JSON.stringify({ username: 'MEI', password: 'pass1234' }) });
+  assert.equal(dup.status, 409);
+  const wrong = await fetch(`${base}/api/login`, { method: 'POST', body: JSON.stringify({ username: 'mei', password: 'nope123' }) });
+  assert.equal(wrong.status, 401);
+  const ok = await fetch(`${base}/api/login`, { method: 'POST', body: JSON.stringify({ username: 'mei', password: 'pass1234' }) });
+  assert.equal(ok.status, 200);
+  app.server.close();
+});
+
+test('four players finish a ranked match and appear on the leaderboard', { timeout: 120000 }, async () => {
+  const { app, base } = await start();
+  const names = ['anum', 'bilal', 'sana', 'omar'];
+  const clients = [];
+  for (const n of names) {
+    const c = client(base, await register(base, n));
+    await c.ready;
+    clients.push(c);
+  }
+  clients[0].send({ t: 'createTable', name: 'Friday game', rounds: 1 });
+  await clients[0].until(() => clients[0].table);
+  const id = clients[0].table.id;
+  for (const c of clients.slice(1)) c.send({ t: 'join', tableId: id });
+  await clients[0].until(() => clients[0].table.seats.every(Boolean));
+  clients.forEach(autoplay);
+  clients[0].send({ t: 'start' });
+  await clients[0].until(() => clients[0].table.status === 'playing');
+  assert.equal(clients[0].table.ranked, true);
+  // Opponents' concealed tiles must not be visible during play.
+  const hv = clients[0].table.hand;
+  assert.ok(hv.players[0].concealed);
+  assert.equal(hv.players[1].concealed, null);
+
+  await clients[0].until(() => clients[0].table.final, 110000);
+  const final = clients[0].table.final;
+  assert.equal(final.reduce((a, p) => a + p.score, 0), 0);
+  const lb = await (await fetch(`${base}/api/leaderboard`)).json();
+  assert.equal(lb.rows.length, 4);
+  assert.deepEqual(lb.rows.map((r) => r.points).sort((a, b) => a - b), final.map((p) => p.score).sort((a, b) => a - b));
+  assert.deepEqual(clients.flatMap((c) => c.errors), []);
+  for (const c of clients) c.ws.close();
+  app.server.close();
+});
+
+test('bots make a table unranked, and a player who leaves is covered by a bot', { timeout: 60000 }, async () => {
+  const { app, base } = await start();
+  const a = client(base, await register(base, 'hostess'));
+  const b = client(base, await register(base, 'guest'));
+  await a.ready; await b.ready;
+  a.send({ t: 'createTable', name: 'Practice', rounds: 1 });
+  await a.until(() => a.table);
+  b.send({ t: 'join', tableId: a.table.id });
+  a.send({ t: 'addBot', tableId: a.table.id });
+  a.send({ t: 'addBot', tableId: a.table.id });
+  await a.until(() => a.table.seats.every(Boolean));
+  autoplay(a);
+  a.send({ t: 'start' });
+  await a.until(() => a.table.status === 'playing');
+  assert.equal(a.table.ranked, false);
+  b.send({ t: 'leave' });
+  await a.until(() => a.table.seats.some((s) => s.away));
+  await a.until(() => a.table.final, 50000);
+  const lb = await (await fetch(`${base}/api/leaderboard`)).json();
+  assert.equal(lb.rows.length, 0);
+  // The player who left gives up the seat once the game is over.
+  assert.ok(a.table.seats.some((s) => s === null));
+  a.ws.close(); b.ws.close();
+  app.server.close();
+});

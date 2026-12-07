@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mahjong House</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect x='18' y='8' width='64' height='84' rx='10' fill='%23f7f1e1' stroke='%231c4532' stroke-width='5'/><text x='50' y='66' font-size='46' text-anchor='middle' fill='%23b3261e'>中</text></svg>">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-tile">中</span> Mahjong House</div>
+    <nav id="nav" hidden>
+      <button data-view="lobby">Lobby</button>
+      <button data-view="leaderboard">Leaderboard</button>
+      <button data-view="rules">Scoring</button>
+      <button data-view="profile" id="nav-user"></button>
+      <button id="logout" class="ghost">Sign out</button>
+    </nav>
+  </header>
+
+  <main id="app"></main>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,23 @@
+# Render Blueprint: in Render choose New > Blueprint and pick this repository.
+services:
+  - type: web
+    name: mahjong-house
+    runtime: node
+    plan: starter            # a paid plan is needed for the disk that keeps accounts and the leaderboard
+    region: frankfurt
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /api/rules
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DB_FILE
+        value: /var/data/mahjong.db
+      - key: COOKIE_SECURE
+        value: "1"
+      - key: FRAME_ANCESTORS
+        value: "'self' https://asanawellnesspk.com https://www.asanawellnesspk.com https://*.myshopify.com https://admin.shopify.com"
+    disk:
+      name: mahjong-data
+      mountPath: /var/data
+      sizeGB: 1
