@@ -5,9 +5,9 @@ import assert from 'node:assert/strict';
 import WebSocket from 'ws';
 import { createServer } from '../src/server/index.js';
 
-async function start() {
+async function start(extra = {}) {
   const app = createServer({
-    port: 0, dbFile: ':memory:', botDelayMs: 1, nextHandSeconds: 0.05, turnSeconds: 5, claimSeconds: 5, awaySeconds: 1,
+    port: 0, dbFile: ':memory:', botDelayMs: 1, nextHandSeconds: 0.05, turnSeconds: 5, claimSeconds: 5, awaySeconds: 1, membership: false, ...extra,
   });
   await new Promise((r) => app.server.listen(0, r));
   const base = `http://localhost:${app.server.address().port}`;
@@ -219,5 +219,76 @@ test('a closed player\'s drawn tile is thrown for them when it does not win', { 
   }
   assert.ok(sawLocked, 'reached a locked turn');
   a.ws.close();
+  app.server.close();
+});
+
+
+const post = async (base, path, body, token) => {
+  const res = await fetch(`${base}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) });
+  return { status: res.status, body: await res.json() };
+};
+
+test('memberships: sign-up details, codes from the admin, and bots-only practice without access', { timeout: 30000 }, async () => {
+  const { app, base } = await start({ membership: true, adminUsers: ['boss'] });
+  // Sign-up needs name, phone and email.
+  const bad = await post(base, '/api/register', { username: 'nodetails', password: 'pass1234' });
+  assert.equal(bad.status, 400);
+  const reg = async (username) => (await post(base, '/api/register', { username, password: 'pass1234', fullName: `${username} Khan`, phone: '+92 300 1234567', email: `${username}@example.com` })).body.token;
+  const boss = await reg('boss');
+  const amna = await reg('amna');
+  const bilal = await reg('bilal');
+  const me = async (tok) => (await (await fetch(`${base}/api/me`, { headers: { Authorization: `Bearer ${tok}` } })).json());
+  assert.equal((await me(amna)).access.active, false);
+  assert.equal((await me(boss)).user.isAdmin, true);
+  assert.equal((await me(amna)).user.isAdmin, false);
+  // Only admins can make codes or see members.
+  assert.equal((await post(base, '/api/admin/codes', { count: 1 }, amna)).status, 403);
+  const made = await post(base, '/api/admin/codes', { count: 2, days: 30, note: 'December' }, boss);
+  assert.equal(made.body.codes.length, 2);
+  assert.match(made.body.codes[0], /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  // Redeem (case and dash don't matter); a code works once.
+  const r1 = await post(base, '/api/redeem', { code: made.body.codes[0].toLowerCase().replace('-', '') }, amna);
+  assert.equal(r1.status, 200);
+  assert.equal(r1.body.access.active, true);
+  assert.ok(r1.body.access.until > Date.now() + 29 * 86400000);
+  assert.equal((await post(base, '/api/redeem', { code: made.body.codes[0] }, bilal)).status, 400);
+  assert.equal((await post(base, '/api/redeem', { code: 'ZZZZ-ZZZZ' }, bilal)).status, 400);
+  // Members list shows details and status.
+  const list = await (await fetch(`${base}/api/admin/members`, { headers: { Authorization: `Bearer ${boss}` } })).json();
+  const row = list.members.find((m) => m.username === 'amna');
+  assert.equal(row.full_name, 'amna Khan');
+  assert.equal(row.phone, '+92 300 1234567');
+  assert.ok(row.access_until > Date.now());
+
+  // Bilal (unpaid) can practise with bots, but can't join a friend or start a game with people.
+  const cookie = (tok) => ({ headers: { authorization: `Bearer ${tok}` } });
+  const wsc = (tok) => {
+    const ws = new WebSocket(base.replace('http', 'ws') + '/ws', ['mj', `tok.${tok}`]);
+    const c = { ws, table: null, errors: [] };
+    ws.on('message', (raw) => { const m = JSON.parse(raw); if (m.t === 'table') c.table = m.table; if (m.t === 'error') c.errors.push(m.message); });
+    c.send = (m) => ws.send(JSON.stringify(m));
+    c.ready = new Promise((r) => ws.on('open', r));
+    return c;
+  };
+  void cookie;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const A = wsc(amna); const B = wsc(bilal);
+  await A.ready; await B.ready;
+  A.send({ t: 'createTable', name: 'Paid', rounds: 1, private: true });
+  await wait(150);
+  B.send({ t: 'joinCode', code: A.table.code });
+  await wait(150);
+  assert.match(B.errors.at(-1), /membership/);
+  B.send({ t: 'createTable', name: 'Practice', rounds: 1 });
+  await wait(100);
+  for (let i = 0; i < 3; i++) B.send({ t: 'addBot' });
+  await wait(100);
+  B.send({ t: 'start' });
+  await wait(200);
+  assert.equal(B.table.status, 'playing');
+  // Admin removes Amna's month: her table can't start with people any more.
+  await post(base, '/api/admin/end', { userId: row.id }, boss);
+  assert.equal((await me(amna)).access.active, false);
+  A.ws.close(); B.ws.close();
   app.server.close();
 });

@@ -1,5 +1,6 @@
 // HTTP + WebSocket server. Start with: npm start
 import http from 'node:http';
+import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,6 +33,10 @@ export function createServer(opts = {}) {
     frameAncestors: process.env.FRAME_ANCESTORS || "'self'",
     // Page friends are sent to when the host shares a table (the store page with the game).
     inviteUrl: process.env.INVITE_URL || '',
+    // Paid access: without it, members can only practise against bots.
+    membership: process.env.MEMBERSHIP !== 'off',
+    // Usernames (comma-separated) allowed to open the admin page.
+    adminUsers: (process.env.ADMIN_USERS || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
     rules: DEFAULT_RULES,
     ...opts,
   };
@@ -50,6 +55,22 @@ export function createServer(opts = {}) {
   const tables = new TableManager({ sendTo, broadcastLobby, db, config });
 
   const authLimit = rateLimiter(20, 60_000);
+  const redeemLimit = rateLimiter(10, 60_000);
+  const isAdmin = (u) => config.adminUsers.includes(String(u.username).toLowerCase());
+  const accessOf = (u) => {
+    const until = db.accessUntil(u.id);
+    return { required: config.membership, active: !config.membership || until > Date.now(), until };
+  };
+  // Access codes: easy to read out and type, no look-alike characters.
+  const CODE_ABC = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  const newAccessCode = () => {
+    const part = () => Array.from(randomBytes(4), (b) => CODE_ABC[b % CODE_ABC.length]).join('');
+    return `${part()}-${part()}`;
+  };
+  const normCode = (c) => {
+    const x = String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    return x.length === 8 ? `${x.slice(0, 4)}-${x.slice(4)}` : null;
+  };
 
   const json = (res, status, body, headers = {}) => {
     res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers });
@@ -94,7 +115,15 @@ export function createServer(opts = {}) {
         if (!USERNAME_RE.test(username)) return json(res, 400, { error: 'Username must be 3-16 letters, numbers or underscores.' });
         if (password.length < 6) return json(res, 400, { error: 'Password must be at least 6 characters.' });
         if (db.userByName(username)) return json(res, 409, { error: 'That username is taken.' });
-        const id = db.createUser(username, await hashPassword(password));
+        const fullName = String(body.fullName || '').trim().replace(/\s+/g, ' ').slice(0, 80);
+        const phone = String(body.phone || '').trim().slice(0, 30);
+        const email = String(body.email || '').trim().toLowerCase().slice(0, 120);
+        if (config.membership) {
+          if (fullName.length < 2) return json(res, 400, { error: 'Please enter your full name.' });
+          if (phone.replace(/\D/g, '').length < 7) return json(res, 400, { error: 'Please enter a phone or WhatsApp number.' });
+          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json(res, 400, { error: 'Please enter a valid email address.' });
+        }
+        const id = db.createUser(username, await hashPassword(password), { fullName, phone, email });
         const token = newToken();
         db.createSession(token, id, SESSION_TTL);
         return json(res, 200, { user: { id, username }, token }, { 'Set-Cookie': sessionCookie(token, config.cookieSecure) });
@@ -113,7 +142,56 @@ export function createServer(opts = {}) {
     if (p === '/api/me') {
       const u = currentUser(req);
       if (!u) return json(res, 401, { error: 'Not signed in' });
-      return json(res, 200, { user: u, ...db.profile(u.id) });
+      db.touch(u.id);
+      return json(res, 200, { user: { ...u, isAdmin: isAdmin(u) }, access: accessOf(u), ...db.profile(u.id) });
+    }
+    if (p === '/api/redeem') {
+      if (req.method !== 'POST') return json(res, 405, { error: 'POST only' });
+      const u = currentUser(req);
+      if (!u) return json(res, 401, { error: 'Not signed in' });
+      if (!redeemLimit(`${u.id}`)) return json(res, 429, { error: 'Too many tries. Wait a minute and try again.' });
+      const code = normCode((await readBody(req)).code);
+      const c = code && db.getCode(code);
+      if (!c) return json(res, 400, { error: 'That access code isn\'t right. Check it with the studio.' });
+      if (c.used_by != null) return json(res, 400, { error: 'That access code has already been used.' });
+      const until = db.redeemCode(code, u.id);
+      if (!until) return json(res, 400, { error: 'That access code has already been used.' });
+      return json(res, 200, { access: accessOf(u), added: c.days });
+    }
+    if (p.startsWith('/api/admin/')) {
+      const u = currentUser(req);
+      if (!u || !isAdmin(u)) return json(res, 403, { error: 'Admins only' });
+      if (p === '/api/admin/members') return json(res, 200, { members: db.members(), now: Date.now() });
+      if (p === '/api/admin/codes' && req.method === 'GET') return json(res, 200, { codes: db.codes() });
+      if (req.method !== 'POST') return json(res, 405, { error: 'POST only' });
+      const body = await readBody(req);
+      if (p === '/api/admin/codes') {
+        const count = Math.min(50, Math.max(1, Number(body.count) || 1));
+        const days = Math.min(366, Math.max(1, Number(body.days) || 30));
+        const note = String(body.note || '').slice(0, 80) || null;
+        const made = [];
+        for (let i = 0; i < count; i++) {
+          let code;
+          do code = newAccessCode(); while (db.getCode(code));
+          db.createCode(code, days, note, u.id);
+          made.push(code);
+        }
+        return json(res, 200, { codes: made, days });
+      }
+      if (p === '/api/admin/extend') {
+        const id = Number(body.userId);
+        const days = Math.max(-366, Math.min(366, Math.trunc(Number(body.days) || 0)));
+        if (!db.userById(id) || !days) return json(res, 400, { error: 'Bad request' });
+        db.extendAccess(id, days, days > 0 ? 'added by admin' : 'removed by admin', u.id);
+        return json(res, 200, { ok: true });
+      }
+      if (p === '/api/admin/end') {
+        const id = Number(body.userId);
+        if (!db.userById(id)) return json(res, 400, { error: 'Bad request' });
+        db.endAccess(id, u.id);
+        return json(res, 200, { ok: true });
+      }
+      return json(res, 404, { error: 'Not found' });
     }
     if (p === '/api/leaderboard') {
       return json(res, 200, { rows: db.leaderboard(url.searchParams.get('sort') || 'points') });
@@ -161,7 +239,7 @@ export function createServer(opts = {}) {
     sockets.get(user.id).add(ws);
     ws.isAlive = true;
     ws.on('pong', () => { ws.isAlive = true; });
-    ws.send(JSON.stringify({ t: 'hello', user, rules: { minimumByRound: config.rules.minimumByRound }, inviteUrl: config.inviteUrl }));
+    ws.send(JSON.stringify({ t: 'hello', user, access: accessOf(user), rules: { minimumByRound: config.rules.minimumByRound }, inviteUrl: config.inviteUrl }));
     ws.send(JSON.stringify({ t: 'lobby', tables: tables.lobbyList() }));
     tables.connected(user);
 

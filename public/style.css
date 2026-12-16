@@ -170,6 +170,25 @@ button.close-btn { background: #6b2d8a; color: #fff; border-color: #6b2d8a; font
 .ready-chip { font-size: .85rem; padding: .2rem .55rem; border-radius: 99px; background: #eee6d0; color: var(--muted); }
 .ready-chip.yes { background: #cfe8d7; color: #14502b; font-weight: 600; }
 
+/* Membership and admin */
+.signup-extra { display: grid; }
+.signup-extra[hidden] { display: none; }
+.card.member { display: grid; gap: .5rem; }
+.card.member.locked { border: 2px solid var(--gold); }
+.card.member.soon { border: 2px solid #e6b54a; }
+.code-input.access { letter-spacing: .12em; font-size: 1.2rem; }
+.admin-tools { margin: 0 0 .8rem; }
+.admin-search { flex: 1; min-width: 12rem; }
+.admin-table { overflow-x: auto; }
+.admin-table td { white-space: nowrap; }
+.admin-actions { display: flex; gap: .3rem; }
+.admin-codes-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0 .8rem; align-items: end; }
+.admin-codes-form .wide { grid-column: span 2; }
+.admin-codes-form button { margin-bottom: .8rem; }
+.new-codes { background: #fff8e3; border: 1px solid #e6d39d; border-radius: 10px; padding: .8rem 1rem; margin: .5rem 0 1rem; display: grid; gap: .5rem; justify-items: start; }
+.mono { font-family: ui-monospace, Menlo, Consolas, monospace; }
+.mono.big { font-size: 1.3rem; letter-spacing: .08em; }
+
 /* Join by code, private tables, invites */
 .lobby-side { display: grid; gap: 1rem; align-content: start; }
 .join-row { display: flex; gap: .5rem; }
@@ -316,3 +335,6 @@ body.embedded .brand { display: none; }
 body.embedded .topbar { justify-content: flex-end; padding: .3rem .8rem; }
 body.embedded { background: transparent; min-height: 0; }
 body.embedded .center { min-height: 0; padding: 1.5rem 0; }
+
+/* The hidden attribute must win over button display rules. */
+[hidden] { display: none !important; }

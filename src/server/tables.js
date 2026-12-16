@@ -29,6 +29,18 @@ export class TableManager {
     this.nextId = 1;
   }
 
+  // ---------- membership ----------
+
+  hasAccess(userId) {
+    return !this.config.membership || this.db.hasAccess(userId);
+  }
+
+  requireAccess(user, what) {
+    if (!this.hasAccess(user.id)) {
+      throw new GameError(`${what} needs a membership. Without one you can practise against bots: start a table and add bots. Enter your access code in the lobby once you've paid at the studio.`);
+    }
+  }
+
   // ---------- lobby ----------
 
   lobbyList() {
@@ -88,6 +100,7 @@ export class TableManager {
 
   /** Join a table by the code its host shared, even a private one or one already playing. */
   joinCode(user, code) {
+    this.requireAccess(user, 'Joining a friend\'s table');
     const c = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
     const t = [...this.tables.values()].find((x) => x.code === c);
     if (!t) throw new GameError(`No table with code ${c || '(blank)'}. Check the code with the host; tables close when everyone leaves.`);
@@ -99,6 +112,7 @@ export class TableManager {
     if (!t) throw new GameError('That table no longer exists');
     const mine = t.seats.findIndex((s) => s && s.userId === user.id);
     if (t.private && mine < 0) throw new GameError('That table is private. Ask the host for its code.');
+    if (mine < 0) this.requireAccess(user, 'Playing with other people');
     this.enter(user, t, { byCode: false });
   }
 
@@ -196,6 +210,11 @@ export class TableManager {
     const t = this.requireHost(user);
     if (t.status === 'playing') throw new GameError('Already playing');
     if (t.seats.some((s) => !s)) throw new GameError('Fill all four seats first (add bots for empty ones)');
+    const people = t.seats.filter((s) => !s.bot);
+    if (people.length > 1) {
+      const unpaid = people.filter((s) => !this.hasAccess(s.userId)).map((s) => s.name);
+      if (unpaid.length) throw new GameError(`Playing together needs a membership for everyone. Not yet a member: ${unpaid.join(', ')}.`);
+    }
     t.status = 'playing';
     t.final = null;
     t.startedAt = Date.now();

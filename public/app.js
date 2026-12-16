@@ -13,6 +13,7 @@ const state = {
   retry: 0,
   dismissedFinal: null,
   inviteUrl: '',
+  access: null,       // { required, active, until }
   order: [],          // the player's own arrangement of their hand (tile kinds)
   orderHand: null,    // which hand that arrangement belongs to
   drawnMerged: null,  // set when the player drags the drawn tile into their hand
@@ -227,6 +228,7 @@ function connect() {
     const msg = JSON.parse(e.data);
     if (msg.t === 'hello') {
       state.rules = msg.rules;
+      if (msg.access) state.access = msg.access;
       state.inviteUrl = msg.inviteUrl || '';
       if (pendingCode) { send({ t: 'joinCode', code: pendingCode }); clearPendingCode(); }
     }
@@ -327,12 +329,14 @@ function render() {
 function renderView() {
   document.getElementById('nav').hidden = !state.user;
   document.getElementById('nav-user').textContent = state.user ? state.user.username : '';
+  document.getElementById('nav-admin').hidden = !state.user?.isAdmin;
   for (const b of document.querySelectorAll('#nav [data-view]')) b.classList.toggle('active', b.dataset.view === state.view && !(state.table && state.view === 'lobby'));
   $app.replaceChildren();
   if (!state.user) return $app.append(authView());
   if (state.view === 'leaderboard') return $app.append(leaderboardView());
   if (state.view === 'rules') return $app.append(rulesView());
   if (state.view === 'profile') return $app.append(profileView());
+  if (state.view === 'admin' && state.user.isAdmin) return $app.append(adminView());
   if (state.table) return $app.append(state.table.status === 'playing' ? tableView(state.table) : waitingRoom(state.table));
   $app.append(lobbyView());
 }
@@ -342,6 +346,13 @@ function authView() {
   const err = h('p', { class: 'form-error', role: 'alert' });
   const user = h('input', { name: 'username', autocomplete: 'username', required: true, maxlength: '16', placeholder: 'e.g. jade_dragon' });
   const pass = h('input', { name: 'password', type: 'password', autocomplete: 'current-password', required: true, minlength: '6' });
+  const fullName = h('input', { name: 'name', autocomplete: 'name', maxlength: '80', placeholder: 'e.g. Amna Khan' });
+  const phone = h('input', { name: 'tel', type: 'tel', autocomplete: 'tel', maxlength: '30', placeholder: '+92 300 1234567' });
+  const email = h('input', { name: 'email', type: 'email', autocomplete: 'email', maxlength: '120', placeholder: 'you@example.com' });
+  const extra = h('div', { class: 'signup-extra', hidden: true },
+    h('label', {}, 'Full name', fullName),
+    h('label', {}, 'Phone / WhatsApp', phone),
+    h('label', {}, 'Email', email));
   const submit = h('button', { type: 'submit', class: 'primary' }, 'Sign in');
   const switcher = h('button', { type: 'button', class: 'link' }, 'New here? Create an account');
   switcher.onclick = () => {
@@ -349,6 +360,8 @@ function authView() {
     submit.textContent = mode === 'login' ? 'Sign in' : 'Create account';
     switcher.textContent = mode === 'login' ? 'New here? Create an account' : 'Have an account? Sign in';
     pass.autocomplete = mode === 'login' ? 'current-password' : 'new-password';
+    extra.hidden = mode === 'login';
+    for (const i of [fullName, phone, email]) i.required = mode !== 'login';
     err.textContent = '';
   };
   const form = h('form', { class: 'card auth' },
@@ -356,13 +369,19 @@ function authView() {
     h('p', { class: 'muted' }, '16-tile hands, the house scoring card, and a leaderboard for your group.'),
     h('label', {}, 'Username', user),
     h('label', {}, 'Password', pass),
+    extra,
     err, submit, switcher);
   form.onsubmit = async (e) => {
     e.preventDefault();
     err.textContent = '';
     try {
-      const { user: u } = await api(mode === 'login' ? '/api/login' : '/api/register', { username: user.value, password: pass.value });
-      state.user = u;
+      const { user: u } = await api(mode === 'login' ? '/api/login' : '/api/register', {
+        username: user.value, password: pass.value, fullName: fullName.value, phone: phone.value, email: email.value,
+      });
+      const meInfo = await api('/api/me');
+      state.user = meInfo.user;
+      state.access = meInfo.access;
+      void u;
       connect();
       render();
     } catch (ex) {
@@ -411,7 +430,7 @@ function lobbyView() {
     : h('p', { class: 'muted empty' }, 'No public tables right now. Start a table and share its code with friends.');
 
   return h('section', { class: 'lobby' },
-    h('div', { class: 'lobby-side' }, joinForm, create),
+    h('div', { class: 'lobby-side' }, membershipCard(), joinForm, create),
     h('div', {}, h('h2', {}, 'Public tables'), list));
 }
 
@@ -436,6 +455,40 @@ function waitingRoom(t) {
       isHost ? h('button', { class: 'primary', disabled: open > 0, onclick: () => send({ t: 'start' }) }, t.final ? 'Play again' : 'Start game') : h('span', { class: 'muted' }, 'Waiting for the host to start…'),
       h('button', { class: 'ghost', onclick: () => send({ t: 'leave' }) }, 'Leave table')),
     chatBox(t)));
+}
+
+const fmtDate = (ms) => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+
+function membershipCard() {
+  const a = state.access;
+  if (!a?.required) return null;
+  const daysLeft = a.active ? Math.ceil((a.until - Date.now()) / 86400000) : 0;
+  const input = h('input', {
+    class: 'code-input access', placeholder: 'XXXX-XXXX', maxlength: '9', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false', 'aria-label': 'Access code',
+    oninput: (e) => {
+      const raw = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+      e.target.value = raw.length > 4 ? `${raw.slice(0, 4)}-${raw.slice(4)}` : raw;
+    },
+  });
+  const form = h('form', { class: 'join-row' }, input, h('button', { class: 'primary', type: 'submit' }, 'Unlock'));
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      const { access, added } = await api('/api/redeem', { code: input.value });
+      state.access = access;
+      toast(`Welcome! ${added} days added. Member until ${fmtDate(access.until)}.`, 'ok');
+      render();
+    } catch (ex) { toast(ex.message); }
+  };
+  if (a.active) {
+    return h('div', { class: `card member ${daysLeft <= 5 ? 'soon' : ''}` },
+      h('div', {}, h('strong', {}, 'Member'), h('span', { class: 'muted small' }, ` until ${fmtDate(a.until)}${daysLeft <= 5 ? ` (${daysLeft} day${daysLeft === 1 ? '' : 's'} left)` : ''}`)),
+      daysLeft <= 5 ? h('details', {}, h('summary', {}, 'Renew with a new code'), form) : null);
+  }
+  return h('div', { class: 'card member locked' },
+    h('h2', {}, 'Unlock play with friends'),
+    h('p', { class: 'small' }, 'You can practise against bots for free. To play with friends and appear on the leaderboard, get a membership at the studio and enter your access code here.'),
+    form);
 }
 
 function inviteLink(code) {
@@ -911,6 +964,126 @@ function rulesView() {
   return wrap;
 }
 
+// ---------- admin: members and access codes ----------
+
+function adminView() {
+  const wrap = h('section', { class: 'card wide admin' });
+  const tabs = h('div', { class: 'tabs', role: 'tablist' });
+  const body = h('div', {});
+  const show = (which) => {
+    state.adminTab = which;
+    for (const b of tabs.children) b.classList.toggle('active', b.dataset.tab === which);
+    body.replaceChildren(which === 'codes' ? adminCodes() : adminMembers());
+  };
+  for (const [k, label] of [['members', 'Members'], ['codes', 'Access codes']]) tabs.append(h('button', { 'data-tab': k, role: 'tab', onclick: () => show(k) }, label));
+  wrap.append(h('h2', {}, 'Studio admin'), tabs, body);
+  show(state.adminTab || 'members');
+  return wrap;
+}
+
+function adminMembers() {
+  const box = h('div', {}, h('p', { class: 'muted' }, 'Loading…'));
+  const search = h('input', { type: 'search', placeholder: 'Search name, username, phone or email', class: 'admin-search' });
+  const filter = h('select', {}, h('option', { value: 'all' }, 'Everyone'), h('option', { value: 'active' }, 'Paid up'), h('option', { value: 'expiring' }, 'Ending within 7 days'), h('option', { value: 'unpaid' }, 'Not paid / expired'));
+  let data = null;
+  const tableEl = h('div', { class: 'admin-table' });
+  const draw = () => {
+    const now = data.now;
+    const q = search.value.trim().toLowerCase();
+    const rows = data.members.filter((m) => {
+      const active = m.access_until > now;
+      if (filter.value === 'active' && !active) return false;
+      if (filter.value === 'unpaid' && active) return false;
+      if (filter.value === 'expiring' && !(active && m.access_until - now < 7 * 86400000)) return false;
+      return !q || [m.full_name, m.username, m.phone, m.email].some((v) => String(v || '').toLowerCase().includes(q));
+    });
+    const paid = data.members.filter((m) => m.access_until > now).length;
+    tableEl.replaceChildren(
+      h('p', { class: 'muted small' }, `${data.members.length} signed up · ${paid} paid up · showing ${rows.length}`),
+      h('table', { class: 'board-table' },
+        h('thead', {}, h('tr', {}, ['Name', 'Username', 'Phone', 'Email', 'Joined', 'Membership', ''].map((c) => h('th', {}, c)))),
+        h('tbody', {}, rows.map((m) => {
+          const active = m.access_until > now;
+          const left = Math.ceil((m.access_until - now) / 86400000);
+          const wa = String(m.phone || '').replace(/[^\d]/g, '');
+          return h('tr', {},
+            h('td', {}, m.full_name || '—'),
+            h('td', {}, m.username),
+            h('td', {}, m.phone ? h('a', { href: `https://wa.me/${wa}`, target: '_blank', rel: 'noopener' }, m.phone) : '—'),
+            h('td', {}, m.email ? h('a', { href: `mailto:${m.email}` }, m.email) : '—'),
+            h('td', {}, fmtDate(m.created_at)),
+            h('td', {}, active ? h('span', { class: `badge ${left <= 7 ? 'warn' : 'ok'}` }, `Until ${fmtDate(m.access_until)}`) : h('span', { class: 'badge' }, m.access_until ? `Ended ${fmtDate(m.access_until)}` : 'Not paid')),
+            h('td', { class: 'admin-actions' },
+              h('button', { class: 'small', onclick: () => change(m, 30) }, '+30 days'),
+              active ? h('button', { class: 'small ghost', onclick: () => end(m) }, 'End') : null));
+        }))));
+  };
+  const load = async () => {
+    try { data = await api('/api/admin/members'); draw(); } catch (e) { box.replaceChildren(h('p', { class: 'form-error' }, e.message)); }
+  };
+  const change = async (m, days) => {
+    try { await api('/api/admin/extend', { userId: m.id, days }); toast(`${days} days added for ${m.full_name || m.username}.`, 'ok'); load(); } catch (e) { toast(e.message); }
+  };
+  const end = async (m) => {
+    if (!confirm(`End ${m.full_name || m.username}'s membership now? They'll be limited to practising against bots.`)) return;
+    try { await api('/api/admin/end', { userId: m.id }); load(); } catch (e) { toast(e.message); }
+  };
+  const csv = () => {
+    const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const lines = [['Name', 'Username', 'Phone', 'Email', 'Joined', 'Paid until', 'Status'].join(',')];
+    for (const m of data.members) {
+      lines.push([m.full_name, m.username, m.phone, m.email, new Date(m.created_at).toISOString().slice(0, 10),
+        m.access_until ? new Date(m.access_until).toISOString().slice(0, 10) : '', m.access_until > data.now ? 'Paid' : 'Not paid'].map(esc).join(','));
+    }
+    const a = h('a', { href: URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' })), download: `mahjong-members-${new Date().toISOString().slice(0, 10)}.csv` });
+    document.body.append(a); a.click(); a.remove();
+  };
+  search.oninput = () => data && draw();
+  filter.onchange = () => data && draw();
+  box.replaceChildren(h('div', { class: 'row admin-tools' }, search, filter, h('button', { onclick: () => data && csv() }, 'Download list (CSV)')), tableEl);
+  load();
+  return box;
+}
+
+function adminCodes() {
+  const count = h('input', { type: 'number', min: '1', max: '50', value: '1' });
+  const days = h('input', { type: 'number', min: '1', max: '366', value: '30' });
+  const note = h('input', { maxlength: '80', placeholder: 'e.g. Amna, paid cash 16 Dec' });
+  const out = h('div', {});
+  const listEl = h('div', {}, h('p', { class: 'muted' }, 'Loading…'));
+  const form = h('form', { class: 'admin-codes-form' },
+    h('label', {}, 'How many codes', count),
+    h('label', {}, 'Days each', days),
+    h('label', { class: 'wide' }, 'Note (who paid, for your records)', note),
+    h('button', { class: 'primary', type: 'submit' }, 'Create codes'));
+  const loadList = async () => {
+    try {
+      const { codes } = await api('/api/admin/codes');
+      listEl.replaceChildren(codes.length ? h('table', { class: 'board-table' },
+        h('thead', {}, h('tr', {}, ['Code', 'Days', 'Note', 'Created', 'Used by'].map((c) => h('th', {}, c)))),
+        h('tbody', {}, codes.map((c) => h('tr', {},
+          h('td', { class: 'mono' }, c.code), h('td', {}, c.days), h('td', {}, c.note || ''), h('td', {}, fmtDate(c.created_at)),
+          h('td', {}, c.used_at ? `${c.used_by_full || c.used_by_name} (${fmtDate(c.used_at)})` : h('span', { class: 'badge ok' }, 'Not used yet')))))) : h('p', { class: 'muted' }, 'No codes yet.'));
+    } catch (e) { listEl.replaceChildren(h('p', { class: 'form-error' }, e.message)); }
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      const r = await api('/api/admin/codes', { count: Number(count.value), days: Number(days.value), note: note.value });
+      const text = r.codes.join('\n');
+      out.replaceChildren(h('div', { class: 'new-codes' },
+        h('strong', {}, `New code${r.codes.length > 1 ? 's' : ''} (${r.days} days each). Each works once:`),
+        h('div', { class: 'mono big' }, r.codes.map((c) => h('div', {}, c))),
+        h('button', { onclick: async () => { try { await navigator.clipboard.writeText(text); toast('Copied.', 'ok'); } catch { prompt('Copy:', text); } } }, 'Copy')));
+      note.value = '';
+      loadList();
+    } catch (ex) { toast(ex.message); }
+  };
+  loadList();
+  return h('div', {}, h('p', { class: 'muted small' }, 'When someone pays at the studio, create a code and give it to them. They enter it in the lobby after signing up. Each code adds its days to their membership and can only be used once.'),
+    form, out, h('h3', {}, 'Recent codes'), listEl);
+}
+
 // ---------- boot ----------
 
 document.getElementById('nav').addEventListener('click', (e) => {
@@ -957,8 +1130,9 @@ if (embedded) {
 
 (async () => {
   try {
-    const { user } = await api('/api/me');
+    const { user, access } = await api('/api/me');
     state.user = user;
+    state.access = access;
     connect();
   } catch { /* not signed in */ }
   render();

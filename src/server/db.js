@@ -45,14 +45,48 @@ export function openDb(file) {
       best_hand INTEGER NOT NULL DEFAULT 0,
       best_hand_desc TEXT
     );
+    CREATE TABLE IF NOT EXISTS access_codes (
+      code TEXT PRIMARY KEY,
+      days INTEGER NOT NULL,
+      note TEXT,
+      created_at INTEGER NOT NULL,
+      created_by INTEGER,
+      used_by INTEGER REFERENCES users(id),
+      used_at INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS access_log (
+      id INTEGER PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      at INTEGER NOT NULL,
+      days INTEGER NOT NULL,
+      how TEXT NOT NULL,
+      by_user INTEGER
+    );
   `);
+  // Member details and paid-until date, added to databases created before memberships.
+  const cols = new Set(db.prepare('PRAGMA table_info(users)').all().map((c) => c.name));
+  for (const [name, type] of [['full_name', 'TEXT'], ['phone', 'TEXT'], ['email', 'TEXT'], ['access_until', 'INTEGER NOT NULL DEFAULT 0'], ['last_seen', 'INTEGER']]) {
+    if (!cols.has(name)) db.exec(`ALTER TABLE users ADD COLUMN ${name} ${type}`);
+  }
 
   const q = {
-    createUser: db.prepare('INSERT INTO users (username, pass_hash, created_at) VALUES (?, ?, ?)'),
+    createUser: db.prepare('INSERT INTO users (username, pass_hash, created_at, full_name, phone, email) VALUES (?, ?, ?, ?, ?, ?)'),
     userByName: db.prepare('SELECT * FROM users WHERE username = ?'),
     userById: db.prepare('SELECT id, username FROM users WHERE id = ?'),
     createSession: db.prepare('INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)'),
     session: db.prepare('SELECT s.user_id AS id, u.username FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND s.expires_at > ?'),
+    accessUntil: db.prepare('SELECT access_until FROM users WHERE id = ?'),
+    setAccess: db.prepare('UPDATE users SET access_until = ? WHERE id = ?'),
+    logAccess: db.prepare('INSERT INTO access_log (user_id, at, days, how, by_user) VALUES (?, ?, ?, ?, ?)'),
+    insertCode: db.prepare('INSERT INTO access_codes (code, days, note, created_at, created_by) VALUES (?, ?, ?, ?, ?)'),
+    getCode: db.prepare('SELECT * FROM access_codes WHERE code = ?'),
+    useCode: db.prepare('UPDATE access_codes SET used_by = ?, used_at = ? WHERE code = ? AND used_by IS NULL'),
+    touch: db.prepare('UPDATE users SET last_seen = ? WHERE id = ?'),
+    members: db.prepare(`SELECT u.id, u.username, u.full_name, u.phone, u.email, u.created_at, u.access_until, u.last_seen,
+        COALESCE(st.matches, 0) AS ranked_games
+      FROM users u LEFT JOIN stats st ON st.user_id = u.id ORDER BY u.created_at DESC`),
+    codes: db.prepare(`SELECT c.code, c.days, c.note, c.created_at, c.used_at, u.username AS used_by_name, u.full_name AS used_by_full
+      FROM access_codes c LEFT JOIN users u ON u.id = c.used_by ORDER BY c.created_at DESC LIMIT 200`),
     deleteSession: db.prepare('DELETE FROM sessions WHERE token = ?'),
     purgeSessions: db.prepare('DELETE FROM sessions WHERE expires_at <= ?'),
     insertMatch: db.prepare('INSERT INTO matches (table_name, rounds, ranked, hands, started_at, ended_at) VALUES (?, ?, ?, ?, ?, ?)'),
@@ -75,13 +109,51 @@ export function openDb(file) {
 
   return {
     raw: db,
-    createUser: (username, hash) => Number(q.createUser.run(username, hash, Date.now()).lastInsertRowid),
+    createUser: (username, hash, info = {}) => Number(q.createUser.run(username, hash, Date.now(), info.fullName ?? null, info.phone ?? null, info.email ?? null).lastInsertRowid),
     userByName: (name) => q.userByName.get(name),
     userById: (id) => q.userById.get(id),
     createSession: (token, userId, ttlMs) => q.createSession.run(token, userId, Date.now() + ttlMs),
     sessionUser: (token) => (token ? q.session.get(token, Date.now()) : undefined),
     deleteSession: (token) => q.deleteSession.run(token),
     purgeSessions: () => q.purgeSessions.run(Date.now()),
+
+    // ---------- memberships ----------
+    accessUntil: (userId) => q.accessUntil.get(userId)?.access_until ?? 0,
+    hasAccess: (userId) => (q.accessUntil.get(userId)?.access_until ?? 0) > Date.now(),
+    touch: (userId) => q.touch.run(Date.now(), userId),
+    /** Add (or with negative days, remove) membership time. Adds on top of time already left. */
+    extendAccess(userId, days, how, byUser = null) {
+      const now = Date.now();
+      const current = q.accessUntil.get(userId)?.access_until ?? 0;
+      const base = days > 0 ? Math.max(current, now) : current;
+      const until = Math.max(0, base + days * 86400000);
+      q.setAccess.run(until, userId);
+      q.logAccess.run(userId, now, days, how, byUser);
+      return until;
+    },
+    endAccess(userId, byUser) {
+      q.setAccess.run(0, userId);
+      q.logAccess.run(userId, Date.now(), 0, 'ended', byUser);
+    },
+    createCode: (code, days, note, byUser) => q.insertCode.run(code, days, note ?? null, Date.now(), byUser ?? null),
+    getCode: (code) => q.getCode.get(code),
+    /** Redeem a single-use code. Returns the new paid-until time, or null if it was already used. */
+    redeemCode(code, userId) {
+      db.exec('BEGIN');
+      try {
+        const c = q.getCode.get(code);
+        if (!c || c.used_by != null) { db.exec('ROLLBACK'); return null; }
+        q.useCode.run(userId, Date.now(), code);
+        const until = this.extendAccess(userId, c.days, `code ${code}`);
+        db.exec('COMMIT');
+        return until;
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
+      }
+    },
+    members: () => q.members.all(),
+    codes: () => q.codes.all(),
 
     /** players: [{seat, userId|null, name, score, place, handsWon, bestHand, bestHandDesc}] */
     recordMatch({ tableName, rounds, ranked, hands, startedAt, players }) {
