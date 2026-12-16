@@ -4,7 +4,7 @@
 import {
   fullSet, makeRng, shuffle, sortTiles, isFlower, isSuited, isHonor, rankOf, suitOf, WIND_NAMES,
 } from './tiles.js';
-import { isCompleteShape } from './hand.js';
+import { isCompleteShape, waitingTiles } from './hand.js';
 import { scoreWin, scoreFlowerWin } from './scoring.js';
 import { DEFAULT_RULES, minimumFor } from './rules.js';
 
@@ -32,7 +32,7 @@ export class HandGame {
     this.wall = shuffle(fullSet(), makeRng(seed));
     this.head = 0;
     this.tail = this.wall.length - 1;
-    this.players = [0, 1, 2, 3].map(() => ({ concealed: [], melds: [], flowers: [], discards: [], draws: 0 }));
+    this.players = [0, 1, 2, 3].map(() => ({ concealed: [], melds: [], flowers: [], discards: [], draws: 0, closed: false, locked: false }));
     this.phase = 'dealing';
     this.turn = dealer;
     this.lastDraw = null;
@@ -125,6 +125,8 @@ export class HandGame {
       p.concealed.push(tile);
       p.concealed = sortTiles(p.concealed);
       p.draws++;
+      // A player who closed on an earlier turn may no longer change their hand.
+      if (p.closed) p.locked = true;
       this.turn = seat;
       this.phase = 'turn';
       this.lastDraw = { tile, afterFlower, afterGong: fromTail && !afterFlower, isLast: this.liveRemaining === 0 };
@@ -168,6 +170,7 @@ export class HandGame {
       flowers: p.flowers,
       winTile,
       method,
+      closed: p.closed,
       seatWind: this.seatWind(seat),
       roundWind: this.roundWind,
       ctx: this.winContext(seat, method === 'robgong' ? 'ron' : method, from),
@@ -178,12 +181,19 @@ export class HandGame {
   optionsFor(seat) {
     if (this.phase === 'turn' && seat === this.turn) {
       const p = this.players[seat];
-      const opts = { kind: 'turn', discard: [...new Set(p.concealed)], gongs: [], win: null, shortOfMinimum: null };
+      const opts = { kind: 'turn', discard: [...new Set(p.concealed)], gongs: [], win: null, shortOfMinimum: null, canClose: !p.closed, locked: p.locked };
+      if (p.locked && this.lastDraw) opts.discard = [this.lastDraw.tile];
+      // Which discards would leave the hand one tile from winning (for the Close warning).
+      opts.readyDiscards = p.closed ? [] : opts.discard.filter((d) => {
+        const rest = p.concealed.slice();
+        rest.splice(rest.indexOf(d), 1);
+        return waitingTiles(rest, p.melds.length).length > 0;
+      });
       if (this.lastDraw) {
         const score = this.evaluateWin(seat, 'tsumo');
         if (score && score.total >= this.minimum) opts.win = score;
         else if (score) opts.shortOfMinimum = score;
-        if (this.liveRemaining > 0) {
+        if (this.liveRemaining > 0 && !p.locked) {
           for (const t of new Set(p.concealed)) if (countOf(p.concealed, t) === 4) opts.gongs.push({ tile: t, kind: 'concealed' });
           for (const m of p.melds) if (m.type === 'pong' && p.concealed.includes(m.tile)) opts.gongs.push({ tile: m.tile, kind: 'added' });
         }
@@ -206,7 +216,7 @@ export class HandGame {
       const score = this.evaluateWin(seat, method, tile, from);
       if (score && score.total >= this.minimum) o.win = score;
       else if (score) o.shortOfMinimum = score;
-      if (source === 'discard') {
+      if (source === 'discard' && !p.closed) {
         const n = countOf(p.concealed, tile);
         if (n >= 2) o.pong = true;
         if (n >= 3 && this.liveRemaining > 0) o.gong = true;
@@ -241,10 +251,17 @@ export class HandGame {
     const p = this.players[seat];
     const opts = this.optionsFor(seat);
     switch (action.type) {
+      case 'close': {
+        if (p.closed) throw new GameError('You have already closed');
+        p.closed = true;
+        this.emit({ type: 'close', seat });
+        return;
+      }
       case 'discard': {
         if (!p.concealed.includes(action.tile)) throw new GameError('Tile not in hand');
+        if (!opts.discard.includes(action.tile)) throw new GameError('Your hand is closed: you must throw the tile you drew');
         removeTiles(p.concealed, action.tile, 1);
-        p.discards.push({ tile: action.tile, claimed: false });
+        p.discards.push({ tile: action.tile, claimed: false, n: this.discardCount });
         this.discardCount++;
         this.lastDraw = null;
         this.emit({ type: 'discard', seat, tile: action.tile });
@@ -440,6 +457,7 @@ export class HandGame {
         melds: p.melds.map((m) => (m.concealed && !ended && i !== seat ? { type: 'gong', concealed: true, tile: null } : m)),
         flowers: p.flowers,
         discards: p.discards,
+        closed: p.closed,
       })),
       options: seat >= 0 ? this.optionsFor(seat) : null,
       result: this.result,

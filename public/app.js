@@ -233,7 +233,11 @@ function connect() {
     if (msg.t === 'lobby') { state.lobby = msg.tables; if (!state.table && state.view === 'lobby') render(); }
     if (msg.t === 'table') {
       const prevPhase = state.table?.hand?.phase;
+      const prevKey = moveKey(state.table);
       state.table = msg.table;
+      const key = moveKey(msg.table);
+      if (key && key !== prevKey) alertMyMove();
+      document.title = key ? '● Your move · Mahjong House' : 'Mahjong House';
       if (msg.table) state.clockSkew = msg.table.now - Date.now();
       if (msg.table?.hand?.phase !== prevPhase) state.selected = null;
       if (state.view === 'lobby') render();
@@ -247,6 +251,48 @@ function connect() {
     const wait = Math.min(10000, 500 * 2 ** state.retry++);
     setTimeout(() => { if (state.user) connect(); }, wait);
   };
+}
+
+// Identifies "it is my move now" (my turn or a claim I can make), so we alert once per move.
+function moveKey(t) {
+  const o = t?.hand?.options;
+  if (!o || t.hand.phase === 'ended') return null;
+  if (o.kind === 'turn' && t.hand.players[t.mySeat]?.locked && !o.win) return null; // thrown for you
+  return `${t.hand.handNumber}:${t.hand.wallRemaining}:${o.kind}:${o.tile ?? ''}`;
+}
+
+let audioCtx = null;
+// Browsers only allow sound after the player has touched the page once.
+window.addEventListener('pointerdown', () => {
+  try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume?.(); } catch {}
+}, { once: false, passive: true });
+
+function alertMyMove() {
+  try {
+    if (audioCtx && state.sound !== false) {
+      const now = audioCtx.currentTime;
+      for (const [f, at] of [[880, 0], [1320, 0.12]]) {
+        const o = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        o.frequency.value = f;
+        g.gain.setValueAtTime(0.0001, now + at);
+        g.gain.exponentialRampToValueAtTime(0.15, now + at + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + at + 0.25);
+        o.connect(g).connect(audioCtx.destination);
+        o.start(now + at); o.stop(now + at + 0.3);
+      }
+    }
+  } catch {}
+  try { navigator.vibrate?.([80, 60, 80]); } catch {}
+  // If your hand is off screen, bring it into view.
+  requestAnimationFrame(() => {
+    const area = document.querySelector('.me-area');
+    if (!area) return;
+    const r = area.getBoundingClientRect();
+    const vis = state.viewport ? { top: state.viewport.top, bottom: state.viewport.top + state.viewport.height } : { top: 0, bottom: window.innerHeight };
+    const absTop = r.top + window.scrollY;
+    if (absTop + 60 > vis.bottom || absTop + r.height < vis.top + 60) area.scrollIntoView({ block: 'end', behavior: 'smooth' });
+  });
 }
 
 const send = (msg) => {
@@ -461,6 +507,7 @@ function tableView(t) {
         hv.dealer === seat ? h('span', { class: 'badge dealer', title: 'Dealer' }, 'Dealer') : null,
         s.bot ? h('span', { class: 'badge' }, 'Bot') : null,
         s.away ? h('span', { class: 'badge warn' }, 'Away · bot covering') : null,
+        p.closed ? h('span', { class: 'badge closed', title: 'Closed: one tile from winning, hand locked' }, 'Closed') : null,
         h('span', { class: `score ${t.scores[seat] >= 0 ? 'pos' : 'neg'}` }, signed(t.scores[seat])),
         timerFor(t, seat)),
       count,
@@ -469,16 +516,25 @@ function tableView(t) {
       hidden);
   };
 
-  const discardsOf = (seat) => {
-    const p = hv.players[seat];
-    return h('div', { class: 'discards' }, p.discards.map((d, i) => {
-      const isLast = hv.claim && hv.claim.from === seat && i === p.discards.length - 1 && hv.claim.source === 'discard';
-      return tile(d.tile, { size: 'xs', dim: d.claimed, claimable: isLast });
-    }));
-  };
+  // One shared pile of discards, oldest first; the newest is highlighted.
+  const all = hv.players.flatMap((p, seat) => p.discards.map((d, i) => ({ ...d, seat, n: d.n ?? i * 4 + seat })))
+    .filter((d) => !d.claimed)
+    .sort((a, b) => a.n - b.n);
+  const newest = all[all.length - 1];
+  const pondTiles = h('div', { class: 'discards shared' }, all.map((d) => {
+    const isNewest = d === newest;
+    const el = tile(d.tile, { size: 'xs', claimable: isNewest && hv.claim?.source === 'discard' });
+    if (isNewest) el.classList.add('newest');
+    el.title = `${tileLabel(d.tile)}, thrown by ${d.seat === me ? 'you' : t.seats[d.seat].name}`;
+    return el;
+  }));
+  const lastThrow = newest ? h('div', { class: 'last-throw' },
+    h('span', {}, newest.seat === me ? 'You threw' : `${t.seats[newest.seat].name} threw`), tile(newest.tile, { size: 'sm' })) : null;
 
+  const turnName = hv.phase === 'turn' ? (hv.turn === me ? 'Your turn' : `${t.seats[hv.turn].name}'s turn`) : hv.phase === 'claim' ? 'Waiting for claims' : '';
   const center = h('div', { class: 'center-info' },
     h('div', { class: 'round' }, `${hv.roundWindName} round · Hand ${hv.handNumber}`),
+    turnName ? h('div', { class: `turn-now ${hv.turn === me && hv.phase === 'turn' ? 'mine' : ''}` }, turnName) : null,
     h('div', { class: 'wall' }, `${hv.wallRemaining} tiles left`),
     h('div', { class: 'minimum' }, `Minimum ${hv.minimum} to win`),
     t.ranked ? h('span', { class: 'badge ok' }, 'Ranked') : h('span', { class: 'badge' }, 'Unranked'));
@@ -486,12 +542,7 @@ function tableView(t) {
   const board = h('div', { class: 'board' },
     playerPanel(rel(2), 'across'),
     playerPanel(rel(3), 'left'),
-    h('div', { class: 'pond' },
-      h('div', { class: 'pond-across', 'data-who': `${t.seats[rel(2)].name} discarded` }, discardsOf(rel(2))),
-      h('div', { class: 'pond-left', 'data-who': `${t.seats[rel(3)].name} discarded (you can sheung from them)` }, discardsOf(rel(3))),
-      center,
-      h('div', { class: 'pond-right', 'data-who': `${t.seats[rel(1)].name} discarded` }, discardsOf(rel(1))),
-      h('div', { class: 'pond-me', 'data-who': 'You discarded' }, discardsOf(me))),
+    h('div', { class: 'pond' }, center, lastThrow, pondTiles),
     playerPanel(rel(1), 'right'));
 
   return h('section', { class: 'table-wrap' },
@@ -561,7 +612,7 @@ function myArea(t, hv, me, opts) {
   state.order = hand.slice();
   const drawnTile = separate ? drawn : null;
 
-  const onTile = (k) => (myTurn ? () => {
+  const onTile = (k) => (myTurn && (!p.locked || k === drawn) ? () => {
     if (state.selected === k) { act({ type: 'discard', tile: k }); state.selected = null; return; }
     state.selected = k;
     render();
@@ -582,6 +633,19 @@ function myArea(t, hv, me, opts) {
   const actions = h('div', { class: 'actions' });
   if (myTurn) {
     if (opts.win) actions.append(h('button', { class: 'win', onclick: () => act({ type: 'win' }) }, `Mah Jong! (${opts.win.total} pts)`));
+    if (opts.canClose) {
+      actions.append(h('button', {
+        class: 'close-btn',
+        title: 'Announce you are one tile from winning: +5 points, but your hand is locked',
+        onclick: () => {
+          const ready = opts.readyDiscards?.length > 0;
+          const msg = ready
+            ? 'Close your hand? You get 5 extra points if you win, but after this discard your hand is locked: every tile you draw is thrown unless it wins, and you can\'t pong or sheung.'
+            : 'Your hand is not one tile from winning yet. If you close now your hand is locked and you may not be able to win. Close anyway?';
+          if (confirm(msg)) act({ type: 'close' });
+        },
+      }, 'Close (+5)'));
+    }
     for (const g of opts.gongs) actions.append(h('button', { onclick: () => act({ type: 'gong', tile: g.tile }) }, `${g.kind === 'concealed' ? 'Concealed gong' : 'Add to gong'}: `, tile(g.tile, { size: 'xs' })));
     actions.append(h('button', { class: 'primary', disabled: state.selected == null, onclick: () => { act({ type: 'discard', tile: state.selected }); state.selected = null; } },
       state.selected == null ? 'Pick a tile to discard' : h('span', {}, 'Discard ', tile(state.selected, { size: 'xs' }))));
@@ -598,17 +662,33 @@ function myArea(t, hv, me, opts) {
     actions.append(h('span', { class: 'muted' }, hv.phase === 'turn' ? `${who} is playing…` : 'Waiting for claims…'));
   }
 
+  // A clear prompt when it's your move; the game can move quickly.
+  let banner = null;
+  if (myTurn) {
+    banner = h('div', { class: 'your-turn' },
+      h('strong', {}, 'Your turn'),
+      h('span', {}, p.locked ? (opts.win ? 'Your tile wins! Call Mah Jong.' : 'Hand closed: your tile is thrown for you.')
+        : p.closed ? 'You closed: pick your last free discard.'
+          : state.selected == null ? 'Tap a tile to throw, tap again to confirm.' : 'Tap it again or press Discard.'),
+      timerFor(t, me));
+  } else if (opts?.kind === 'claim') {
+    const what = [opts.win && 'Mah Jong', opts.gong && 'Gong', opts.pong && 'Pong', opts.chows?.length && 'Sheung'].filter(Boolean).join(' / ');
+    banner = h('div', { class: 'your-turn claim' }, h('strong', {}, `${what}?`), h('span', {}, `${t.seats[opts.from].name} threw ${tileLabel(opts.tile)}`), timerFor(t, me));
+  }
+
   return h('div', { class: `me-area ${myTurn || opts?.kind === 'claim' ? 'my-move' : ''}` },
+    banner,
     h('div', { class: 'me-head' },
       h('span', { class: 'wind-badge' }, WINDS[p.seatWind]),
       h('strong', {}, 'You'),
       hv.dealer === me ? h('span', { class: 'badge dealer' }, 'Dealer') : null,
+      p.closed ? h('span', { class: 'badge closed' }, p.locked ? 'Closed · locked' : 'Closed') : null,
       h('span', { class: `score ${t.scores[me] >= 0 ? 'pos' : 'neg'}` }, signed(t.scores[me])),
-      timerFor(t, me),
+      banner ? null : timerFor(t, me),
       p.flowers.length ? h('span', { class: 'flowers inline' }, p.flowers.map((f) => tile(f, { size: 'xs' }))) : null,
       h('span', { class: 'melds inline' }, p.melds.map(meldEl)),
       sortBtn),
-    h('p', { class: 'drag-hint muted small' }, 'Drag tiles to rearrange your hand. Tap a tile, then tap again (or press Discard) to throw it.'),
+    state.hasDragged ? null : h('p', { class: 'drag-hint muted small' }, 'Tip: drag tiles to rearrange your hand.'),
     tiles,
     actions);
 }
@@ -702,6 +782,7 @@ function enableDrag(container, { drawKey, drawnTile }) {
         order.splice(to, 0, k);
       }
       state.order = order;
+      state.hasDragged = true;
     }
     render();
   };
@@ -735,7 +816,10 @@ function handResult(t, hv) {
       h('h2', {}, `${winner} wins ${how}`),
       h('div', { class: 'win-hand' },
         wp.melds.map(meldEl),
-        h('span', { class: 'concealed-run' }, wp.concealed.map((k) => tile(k, { size: 'sm', selected: k === r.winTile }))),
+        h('span', { class: 'concealed-run' }, (() => {
+          let marked = false; // highlight one copy of the winning tile, not every copy
+          return wp.concealed.map((k) => { const sel = !marked && k === r.winTile; if (sel) marked = true; return tile(k, { size: 'sm', selected: sel }); });
+        })()),
         wp.flowers.length ? h('span', { class: 'flowers inline' }, wp.flowers.map((f) => tile(f, { size: 'xs' }))) : null),
       h('table', { class: 'breakdown' },
         h('tbody', {}, r.score.items.map((i) => h('tr', {}, h('td', {}, i.label), h('td', { class: 'num' }, i.points)))),
@@ -858,6 +942,7 @@ if (embedded) {
   window.addEventListener('message', (e) => {
     const d = e.data;
     if (!d || d.type !== 'mahjong-viewport' || typeof d.top !== 'number') return;
+    state.viewport = { top: d.top, height: d.height };
     const t = document.getElementById('toast');
     const top = Math.max(0, Math.min(d.top + d.height - 90, document.documentElement.scrollHeight - 70));
     t.style.position = 'absolute';

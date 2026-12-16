@@ -194,7 +194,8 @@ function scoreStandard(w, rules, d, opt, waits, common) {
   const tiles = allTiles(w);
   const hasHonor = tiles.some(isHonor);
 
-  const items = [item('mahjong', 'Mah Jong', P.mahjong), item('closing', 'Closing', P.closing)];
+  const items = [item('mahjong', 'Mah Jong', P.mahjong)];
+  if (w.closed) items.push(item('closing', 'Closing', P.closing));
   if (isSuited(pair) && [2, 5, 8].includes(rankOf(pair))) items.push(item('goodEye', 'Good Eye Pair (2/5/8)', P.goodEye));
   items.push(...common.base, ...common.win);
 

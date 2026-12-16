@@ -260,6 +260,9 @@ export class TableManager {
           const a = botAction(hand, seat);
           if (a) hand.act(seat, a);
         }), delay));
+      } else if (hand.phase === 'turn' && hand.players[seat].locked && !hand.optionsFor(seat)?.win) {
+        // Closed hand and the drawn tile doesn't win: it goes straight out.
+        t.timers.set(seat, setTimeout(() => this.runSafely(t, () => hand.autoAction(seat)), this.config.lockedDiscardMs ?? 1200));
       } else {
         const secs = hand.phase === 'turn' ? this.config.turnSeconds : this.config.claimSeconds;
         t.deadlines[seat] = Date.now() + secs * 1000;

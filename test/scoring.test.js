@@ -7,14 +7,14 @@ import { DEFAULT_RULES } from '../src/engine/rules.js';
 import { HandGame } from '../src/engine/game.js';
 
 const R = DEFAULT_RULES;
-function score(hand, { win, method = 'tsumo', melds = [], flowers = '', seatWind = 1, roundWind = 0, ctx = {} } = {}) {
+function score(hand, { win, method = 'tsumo', melds = [], flowers = '', seatWind = 1, roundWind = 0, ctx = {}, closed = false } = {}) {
   const concealed = parse(hand);
   return scoreWin({
     concealed,
     melds,
     flowers: flowers ? parse(flowers) : [],
     winTile: win !== undefined ? parse(win)[0] : concealed[concealed.length - 1],
-    method, seatWind, roundWind, ctx,
+    method, seatWind, roundWind, ctx, closed,
   }, R);
 }
 const keys = (s) => s.items.map((i) => i.key);
@@ -26,7 +26,7 @@ test('shapes: 17-tile hands', () => {
 });
 
 test('base items always present on a standard win', () => {
-  const s = score('123m 456m 789p 234s 678s 55p', { win: '5p' });
+  const s = score('123m 456m 789p 234s 678s 55p', { win: '5p', closed: true });
   for (const k of ['mahjong', 'closing', 'goodEye', 'selfPick', 'concealedTsumo', 'singleWait']) {
     assert.ok(keys(s).includes(k), `missing ${k}`);
   }
@@ -225,4 +225,46 @@ test('the player before the discarder can pong it too', () => {
   assert.equal(g.optionsFor(3).chows.length, 0);
   g.act(3, { type: 'pong' });
   assert.equal(g.turn, 3);
+});
+
+test('closing is worth 5 only when the player closed', () => {
+  const open = score('123m 456m 789p 234s 678s 55p', { win: '5p' });
+  const closed = score('123m 456m 789p 234s 678s 55p', { win: '5p', closed: true });
+  assert.ok(!keys(open).includes('closing'));
+  assert.equal(closed.total - open.total, R.points.closing);
+});
+
+test('after closing, the hand is locked: only the drawn tile can go, no pong or sheung', () => {
+  const g = rigged([
+    '1m 2m 3m 4m 5m 6m 7m 8m 9m 1p 2p 3p 4p 4p 7s 8s 5s',
+    '3s 4s 6s 1p 2p 9p 9p E E S S W W N N C',
+    '3s 4s 1p 1p 2p 9p 9p E E S S W W N N C',
+    '3s 4s 1p 1p 2p 9p 9p E E S S W W N N C',
+  ]);
+  assert.equal(g.optionsFor(0).canClose, true);
+  g.act(0, { type: 'close' });
+  // The turn you close on, you still choose your discard.
+  g.act(0, { type: 'discard', tile: parse('5s')[0] });
+  assert.equal(g.players[0].closed, true);
+  // Seat 1 sheungs nothing (passes); play goes round until seat 0 draws again.
+  if (g.phase === 'claim') for (const s of Object.keys(g.claim.options)) g.act(Number(s), { type: 'pass' });
+  for (const seat of [1, 2, 3]) {
+    assert.equal(g.turn, seat);
+    const t = g.players[seat].concealed.at(-1);
+    g.act(seat, { type: 'discard', tile: t });
+    if (g.phase === 'claim') {
+      // A closed player is offered only Mah Jong, never pong or sheung.
+      const o = g.claim.options[0];
+      if (o) { assert.equal(o.pong, false); assert.equal(o.chows.length, 0); }
+      for (const s of Object.keys(g.claim.options)) g.act(Number(s), { type: 'pass' });
+    }
+    if (g.phase === 'ended') return;
+  }
+  assert.equal(g.turn, 0);
+  const o = g.optionsFor(0);
+  assert.equal(o.locked, true);
+  assert.deepEqual(o.discard, [g.lastDraw.tile]);
+  assert.equal(o.gongs.length, 0);
+  const other = g.players[0].concealed.find((k) => k !== g.lastDraw.tile);
+  assert.throws(() => g.act(0, { type: 'discard', tile: other }), /closed/);
 });

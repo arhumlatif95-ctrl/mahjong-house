@@ -63,6 +63,8 @@ export function botAction(game, seat) {
     const waits = waitingTiles(rest, p.melds.length).length;
     if (waits && (!best || waits > best.waits)) best = { tile: d, waits };
   }
+  // Ready after this discard: close first for the 5 points, then throw.
+  if (best && o.canClose) return { type: 'close' };
   if (best) return { type: 'discard', tile: best.tile };
 
   const counts = toCounts(p.concealed);

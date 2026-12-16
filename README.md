@@ -33,11 +33,11 @@ All settings are environment variables:
 | `PORT` | 3000 | HTTP port |
 | `DB_FILE` | `data/mahjong.db` | SQLite file |
 | `COOKIE_SECURE` | off | Set to `1` when the site is served over HTTPS |
-| `TURN_SECONDS` | 25 | Time to discard before the tile you drew is discarded for you |
+| `TURN_SECONDS` | 30 | Time to discard before the tile you drew is discarded for you |
 | `CLAIM_SECONDS` | 10 | Time to claim a discard before you pass automatically |
 | `NEXT_HAND_SECONDS` | 20 | Pause after each hand (it starts sooner once everyone clicks Next hand) |
 | `AWAY_SECONDS` | 15 | Grace period after a disconnect before a bot covers the seat |
-| `BOT_DELAY_MS` | 700 | How long bots take to play |
+| `BOT_DELAY_MS` | 1000 | How long bots take to play |
 | `RANKED_WITH_BOTS` | off | Set to `1` to count games with bots on the leaderboard |
 
 Point values are in `src/engine/rules.js`.

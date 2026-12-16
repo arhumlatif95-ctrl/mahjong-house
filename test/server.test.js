@@ -181,3 +181,43 @@ test('private tables: hidden from the lobby, joined by code, and a friend can ta
   a.ws.close(); b.ws.close(); c.ws.close();
   app.server.close();
 });
+
+test('a closed player\'s drawn tile is thrown for them when it does not win', { timeout: 90000 }, async () => {
+  const { app, base } = await start();
+  const a = client(base, await register(base, 'closer'));
+  await a.ready;
+  a.send({ t: 'createTable', name: 'Close test', rounds: 4 });
+  await a.until(() => a.table);
+  for (let i = 0; i < 3; i++) a.send({ t: 'addBot' });
+  await a.until(() => a.table.seats.every(Boolean));
+  a.send({ t: 'start' });
+  let sawLocked = false;
+  const end = Date.now() + 80000;
+  while (!sawLocked && Date.now() < end) {
+    await a.until(() => {
+      const hv = a.table?.hand;
+      return hv && (hv.phase === 'ended' || (hv.options?.kind === 'turn') || hv.options?.kind === 'claim');
+    }, 30000);
+    const hv = a.table.hand;
+    if (hv.phase === 'ended') { a.send({ t: 'act', action: { type: 'ready' } }); await a.until(() => a.table.hand?.phase !== 'ended' || a.table.final, 30000); continue; }
+    const o = hv.options;
+    if (o.kind === 'claim') { a.send({ t: 'act', action: { type: 'pass' } }); await a.until(() => a.table.hand.options?.kind !== 'claim' || a.table.hand.phase === 'ended'); continue; }
+    if (o.win) { a.send({ t: 'act', action: { type: 'win' } }); await a.until(() => a.table.hand.phase === 'ended'); continue; }
+    const me = hv.players[a.table.mySeat];
+    if (o.locked) {
+      // Do nothing: the server must throw the drawn tile within a couple of seconds.
+      const wall = hv.wallRemaining;
+      const t0 = Date.now();
+      await a.until(() => a.table.hand.wallRemaining !== wall || a.table.hand.phase === 'ended', 5000);
+      assert.ok(Date.now() - t0 < 4000);
+      sawLocked = true;
+      break;
+    }
+    if (!me.closed) a.send({ t: 'act', action: { type: 'close' } });
+    a.send({ t: 'act', action: { type: 'discard', tile: hv.lastDrawTile ?? me.concealed.at(-1) } });
+    await a.until(() => a.table.hand.options?.kind !== 'turn' || a.table.hand.phase === 'ended');
+  }
+  assert.ok(sawLocked, 'reached a locked turn');
+  a.ws.close();
+  app.server.close();
+});
