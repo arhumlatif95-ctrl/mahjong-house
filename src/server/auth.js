@@ -36,9 +36,12 @@ export function sessionCookie(token, secure, maxAgeMs = SESSION_TTL) {
     `sid=${token}`,
     'Path=/',
     'HttpOnly',
-    'SameSite=Lax',
+    // Over HTTPS the game may sit inside the store's page, which makes this a
+    // cross-site cookie: SameSite=None + Partitioned lets browsers keep it there.
+    secure ? 'SameSite=None' : 'SameSite=Lax',
     `Max-Age=${Math.floor(maxAgeMs / 1000)}`,
     secure ? 'Secure' : '',
+    secure ? 'Partitioned' : '',
   ].filter(Boolean).join('; ');
 }
 

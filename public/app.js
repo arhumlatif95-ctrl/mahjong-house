@@ -40,10 +40,23 @@ function toast(msg, kind = 'error') {
   toast.timer = setTimeout(() => { t.className = ''; }, 3500);
 }
 
+// Some browsers block cookies when the game sits inside the store's page, so the
+// session token is also kept here and sent with each request.
+const auth = {
+  get() { try { return sessionStorage.getItem('mj_tok') || this.mem; } catch { return this.mem; } },
+  set(t) { this.mem = t || null; try { t ? sessionStorage.setItem('mj_tok', t) : sessionStorage.removeItem('mj_tok'); } catch {} },
+  mem: null,
+};
+
 async function api(path, body) {
-  const res = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+  const headers = {};
+  const tok = auth.get();
+  if (tok) headers.Authorization = `Bearer ${tok}`;
+  if (body) headers['Content-Type'] = 'application/json';
+  const res = await fetch(path, body ? { method: 'POST', headers, body: JSON.stringify(body) } : { headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Request failed');
+  if (data.token) auth.set(data.token);
   return data;
 }
 
@@ -109,7 +122,8 @@ function meldEl(m) {
 // ---------- socket ----------
 
 function connect() {
-  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  const tok = auth.get();
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`, tok ? ['mj', `tok.${tok}`] : undefined);
   state.ws = ws;
   ws.onopen = () => { state.retry = 0; };
   ws.onmessage = (e) => {
@@ -524,6 +538,7 @@ document.getElementById('nav').addEventListener('click', (e) => {
 });
 document.getElementById('logout').onclick = async () => {
   await api('/api/logout', {}).catch(() => {});
+  auth.set(null);
   state.user = null;
   state.table = null;
   state.ws?.close();

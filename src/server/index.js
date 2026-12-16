@@ -57,7 +57,21 @@ export function createServer(opts = {}) {
     req.on('end', () => { try { resolve(data ? JSON.parse(data) : {}); } catch { reject(new Error('Bad JSON')); } });
     req.on('error', reject);
   });
-  const currentUser = (req) => db.sessionUser(parseCookies(req.headers.cookie).sid);
+  // Session token: the cookie, or (for browsers that block cookies inside an
+  // embedded page) a Bearer header, or the WebSocket subprotocol "tok.<token>".
+  const TOKEN_RE = /^[0-9a-f]{64}$/;
+  const sidOf = (req) => {
+    const c = parseCookies(req.headers.cookie).sid;
+    if (c) return c;
+    const a = /^Bearer ([0-9a-f]{64})$/.exec(req.headers.authorization || '');
+    if (a) return a[1];
+    for (const pr of String(req.headers['sec-websocket-protocol'] || '').split(',')) {
+      const t = pr.trim();
+      if (t.startsWith('tok.') && TOKEN_RE.test(t.slice(4))) return t.slice(4);
+    }
+    return undefined;
+  };
+  const currentUser = (req) => db.sessionUser(sidOf(req));
   const ipOf = (req) => req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress;
 
   const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
@@ -79,16 +93,16 @@ export function createServer(opts = {}) {
         const id = db.createUser(username, await hashPassword(password));
         const token = newToken();
         db.createSession(token, id, SESSION_TTL);
-        return json(res, 200, { user: { id, username } }, { 'Set-Cookie': sessionCookie(token, config.cookieSecure) });
+        return json(res, 200, { user: { id, username }, token }, { 'Set-Cookie': sessionCookie(token, config.cookieSecure) });
       }
       const u = db.userByName(username);
       if (!u || !(await verifyPassword(password, u.pass_hash))) return json(res, 401, { error: 'Wrong username or password.' });
       const token = newToken();
       db.createSession(token, u.id, SESSION_TTL);
-      return json(res, 200, { user: { id: u.id, username: u.username } }, { 'Set-Cookie': sessionCookie(token, config.cookieSecure) });
+      return json(res, 200, { user: { id: u.id, username: u.username }, token }, { 'Set-Cookie': sessionCookie(token, config.cookieSecure) });
     }
     if (p === '/api/logout') {
-      const sid = parseCookies(req.headers.cookie).sid;
+      const sid = sidOf(req);
       if (sid) db.deleteSession(sid);
       return json(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie('', config.cookieSecure, 0) });
     }
@@ -126,7 +140,8 @@ export function createServer(opts = {}) {
     });
   });
 
-  const wss = new WebSocketServer({ noServer: true });
+  // Echo the plain "mj" subprotocol so a token sent as a subprotocol is accepted.
+  const wss = new WebSocketServer({ noServer: true, handleProtocols: (set) => (set.has('mj') ? 'mj' : false) });
   server.on('upgrade', (req, socket, head) => {
     if (new URL(req.url, 'http://x').pathname !== '/ws') return socket.destroy();
     const user = currentUser(req);
