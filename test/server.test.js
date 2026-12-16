@@ -146,3 +146,38 @@ test('bots make a table unranked, and a player who leaves is covered by a bot', 
   a.ws.close(); b.ws.close();
   app.server.close();
 });
+
+test('private tables: hidden from the lobby, joined by code, and a friend can take a bot seat mid-game', { timeout: 60000 }, async () => {
+  const { app, base } = await start();
+  const a = client(base, await register(base, 'arhum'));
+  const b = client(base, await register(base, 'wife'));
+  const c = client(base, await register(base, 'stranger'));
+  await a.ready; await b.ready; await c.ready;
+  a.send({ t: 'createTable', name: 'Family', rounds: 1, private: true });
+  await a.until(() => a.table);
+  const { code, id } = a.table;
+  assert.match(code, /^[A-HJ-NP-Z2-9]{5}$/);
+  await b.until(() => true);
+  assert.equal(b.lobby.length, 0, 'private table is not listed');
+  // Joining by id without the code is refused; a wrong code is refused.
+  c.send({ t: 'join', tableId: id });
+  c.send({ t: 'joinCode', code: 'ZZZZZ' });
+  await c.until(() => c.errors.length >= 2);
+  assert.match(c.errors[0], /private/);
+  assert.match(c.errors[1], /No table/);
+  // Host fills with bots and starts; the friend arrives late and takes over a bot.
+  a.send({ t: 'addBot' }); a.send({ t: 'addBot' }); a.send({ t: 'addBot' });
+  await a.until(() => a.table.seats.every(Boolean));
+  autoplay(a);
+  a.send({ t: 'start' });
+  await a.until(() => a.table.status === 'playing');
+  b.send({ t: 'joinCode', code: ` ${code.toLowerCase()} ` });
+  await b.until(() => b.table && b.table.status === 'playing' && b.table.mySeat >= 0);
+  assert.equal(b.table.seats.filter((s) => s.bot).length, 2);
+  assert.ok(b.table.hand.players[b.table.mySeat].concealed, 'the friend sees their own hand');
+  autoplay(b);
+  await a.until(() => a.table.final, 50000);
+  assert.ok(a.table.final.some((p) => p.name === 'wife'));
+  a.ws.close(); b.ws.close(); c.ws.close();
+  app.server.close();
+});

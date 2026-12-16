@@ -5,6 +5,9 @@ import { botAction } from '../engine/bot.js';
 import { DEFAULT_RULES } from '../engine/rules.js';
 
 const BOT_NAMES = ['Lotus', 'Jade', 'Peony', 'Bamboo', 'Plum', 'Orchid', 'Willow', 'Pearl'];
+// Table codes avoid look-alike characters (0/O, 1/I/L) so they are easy to read out.
+const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const CODE_LEN = 5;
 
 export class TableManager {
   /**
@@ -29,7 +32,7 @@ export class TableManager {
   // ---------- lobby ----------
 
   lobbyList() {
-    return [...this.tables.values()].map((t) => ({
+    return [...this.tables.values()].filter((t) => !t.private).map((t) => ({
       id: t.id,
       name: t.name,
       rounds: t.rounds,
@@ -43,10 +46,21 @@ export class TableManager {
     this.broadcastLobby({ t: 'lobby', tables: this.lobbyList() });
   }
 
-  createTable(user, { name, rounds }) {
+  newCode() {
+    const taken = new Set([...this.tables.values()].map((t) => t.code));
+    for (;;) {
+      let c = '';
+      for (let i = 0; i < CODE_LEN; i++) c += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
+      if (!taken.has(c)) return c;
+    }
+  }
+
+  createTable(user, { name, rounds, private: isPrivate }) {
     this.leaveCurrent(user);
     const t = {
       id: this.nextId++,
+      code: this.newCode(),
+      private: isPrivate === true,
       name: String(name || `${user.username}'s table`).slice(0, 40),
       rounds: rounds === 4 ? 4 : 1,
       hostId: user.id,
@@ -72,9 +86,23 @@ export class TableManager {
     this.userTable.set(user.id, t.id);
   }
 
+  /** Join a table by the code its host shared, even a private one or one already playing. */
+  joinCode(user, code) {
+    const c = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const t = [...this.tables.values()].find((x) => x.code === c);
+    if (!t) throw new GameError(`No table with code ${c || '(blank)'}. Check the code with the host; tables close when everyone leaves.`);
+    this.enter(user, t, { byCode: true });
+  }
+
   join(user, tableId) {
     const t = this.tables.get(Number(tableId));
     if (!t) throw new GameError('That table no longer exists');
+    const mine = t.seats.findIndex((s) => s && s.userId === user.id);
+    if (t.private && mine < 0) throw new GameError('That table is private. Ask the host for its code.');
+    this.enter(user, t, { byCode: false });
+  }
+
+  enter(user, t, { byCode }) {
     const mine = t.seats.findIndex((s) => s && s.userId === user.id);
     if (mine >= 0) {
       // Returning to a seat (reconnect or came back after leaving mid-game).
@@ -84,14 +112,21 @@ export class TableManager {
       this.pump(t);
       return;
     }
-    if (t.status !== 'waiting') throw new GameError('That game has already started');
     const free = t.seats.findIndex((s) => !s);
-    if (free < 0) throw new GameError('That table is full');
+    // With the code, a friend can also take over a bot's seat, even mid-game.
+    const botSeat = byCode ? t.seats.findIndex((s) => s && s.bot) : -1;
+    if (t.status !== 'waiting' && botSeat < 0) {
+      throw new GameError(byCode ? 'That game has started and every seat is taken by a person.' : 'That game has already started. Ask the host for the table code to take a bot\'s seat.');
+    }
+    const target = t.status === 'waiting' && free >= 0 ? free : botSeat;
+    if (target < 0) throw new GameError('That table is full');
     this.leaveCurrent(user);
-    this.seat(t, user, free);
-    this.systemChat(t, `${user.username} sat down.`);
+    const replaced = t.seats[target];
+    this.seat(t, user, target);
+    this.systemChat(t, replaced?.bot ? `${user.username} took over ${replaced.name}'s seat.` : `${user.username} sat down.`);
     this.pushLobby();
-    this.pushTable(t);
+    if (t.status === 'playing') this.pump(t); // reschedules turns: the seat is no longer a bot's
+    else this.pushTable(t);
   }
 
   leaveCurrent(user) {
@@ -317,6 +352,8 @@ export class TableManager {
     const hand = t.match?.hand;
     return {
       id: t.id,
+      code: t.code,
+      private: t.private,
       name: t.name,
       rounds: t.rounds,
       status: t.status,

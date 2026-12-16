@@ -194,3 +194,35 @@ test('sheung only from the player on your left', () => {
   assert.ok(g.optionsFor(1).chows.length > 0);
   assert.equal(g.claim.options[2], undefined);
 });
+
+test('pong from any player, and it beats a sheung claimed at the same time', () => {
+  const g = rigged([
+    '1m 2m 3m 4m 5m 6m 7m 8m 9m 1p 2p 3p 4p 6s 7s 9s 5s',
+    '3s 4s 1p 1p 2p 9p 9p E E S S W W N N C',
+    '5s 5s 1p 1p 2p 9p 9p E E S S W W N N C',
+    '2p 2p 1p 1p 2p 9p 9p E E S S W W N N C',
+  ]);
+  g.act(0, { type: 'discard', tile: parse('5s')[0] });
+  // Across (seat 2) may pong; only the next player (seat 1) may sheung.
+  assert.equal(g.optionsFor(2).pong, true);
+  assert.equal(g.optionsFor(2).chows.length, 0);
+  g.act(1, { type: 'chow', tile: g.optionsFor(1).chows[0] });
+  g.act(2, { type: 'pong' });
+  assert.equal(g.turn, 2);
+  assert.equal(g.players[2].melds[0].type, 'pong');
+  assert.equal(g.players[1].melds.length, 0);
+});
+
+test('the player before the discarder can pong it too', () => {
+  const g = rigged([
+    '1m 2m 3m 4m 5m 6m 7m 8m 9m 1p 2p 3p 4p 6s 7s 9s 5s',
+    '3s 3s 1p 1p 2p 9p 9p E E S S W W N N C',
+    '3s 3s 1p 1p 2p 9p 9p E E S S W W N N C',
+    '5s 5s 1p 1p 2p 9p 9p E E S S W W N N C',
+  ]);
+  g.act(0, { type: 'discard', tile: parse('5s')[0] });
+  assert.equal(g.optionsFor(3).pong, true);
+  assert.equal(g.optionsFor(3).chows.length, 0);
+  g.act(3, { type: 'pong' });
+  assert.equal(g.turn, 3);
+});

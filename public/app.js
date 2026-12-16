@@ -12,7 +12,26 @@ const state = {
   ws: null,
   retry: 0,
   dismissedFinal: null,
+  inviteUrl: '',
+  order: [],          // the player's own arrangement of their hand (tile kinds)
+  orderHand: null,    // which hand that arrangement belongs to
+  drawnMerged: null,  // set when the player drags the drawn tile into their hand
+  dragging: false,
+  pendingRender: false,
 };
+
+// A table code from an invite link (?table=CODE), joined once the player is signed in.
+let pendingCode = (() => {
+  const fromUrl = new URLSearchParams(location.search).get('table');
+  try {
+    if (fromUrl) sessionStorage.setItem('mj_join', fromUrl);
+    return sessionStorage.getItem('mj_join');
+  } catch { return fromUrl; }
+})();
+function clearPendingCode() {
+  pendingCode = null;
+  try { sessionStorage.removeItem('mj_join'); } catch {}
+}
 
 // ---------- helpers ----------
 
@@ -76,40 +95,118 @@ function tileLabel(k) {
   return `${k < 38 ? 'Flower' : 'Season'} ${((k - 34) % 4) + 1}`;
 }
 
+// Tile faces drawn like a classic set: red corner index (number or wind letter),
+// characters with 萬, drawn bamboo sticks and circle dots. viewBox is 100 x 136.
+const SVGNS = 'http://www.w3.org/2000/svg';
+const C_RED = '#c62828';
+const C_GRN = '#1f7a3a';
+const C_BLU = '#1f3f9c';
+const CORNER_FONT = 'font-family="Georgia, \'Times New Roman\', serif" font-weight="700"';
+const HAN_FONT = 'font-family="\'Noto Serif TC\', \'Songti TC\', \'PMingLiU\', \'SimSun\', serif" font-weight="700"';
+
+const corner = (txt, color = C_RED) => `<text x="6" y="29" font-size="29" ${CORNER_FONT} fill="${color}">${txt}</text>`;
+
+function dot(x, y, r, color) {
+  return `<circle cx="${x}" cy="${y}" r="${r}" fill="#fff" stroke="${color}" stroke-width="${r * 0.28}"/>`
+    + `<circle cx="${x}" cy="${y}" r="${r * 0.55}" fill="none" stroke="${color}" stroke-width="${r * 0.18}"/>`
+    + `<circle cx="${x}" cy="${y}" r="${r * 0.2}" fill="${color}"/>`;
+}
+
+const DOTS = {
+  1: [[50, 80, 30, C_GRN]],
+  2: [[50, 55, 17, C_GRN], [50, 105, 17, C_BLU]],
+  3: [[28, 46, 15, C_BLU], [50, 78, 15, C_RED], [72, 110, 15, C_GRN]],
+  4: [[32, 58, 15, C_BLU], [68, 58, 15, C_GRN], [32, 102, 15, C_GRN], [68, 102, 15, C_BLU]],
+  5: [[30, 52, 13, C_BLU], [70, 52, 13, C_GRN], [50, 80, 13, C_RED], [30, 108, 13, C_GRN], [70, 108, 13, C_BLU]],
+  6: [[32, 48, 13, C_GRN], [68, 48, 13, C_GRN], [32, 82, 13, C_RED], [68, 82, 13, C_RED], [32, 114, 13, C_RED], [68, 114, 13, C_RED]],
+  7: [[24, 40, 10, C_GRN], [50, 52, 10, C_GRN], [76, 64, 10, C_GRN], [34, 92, 11, C_RED], [66, 92, 11, C_RED], [34, 118, 11, C_RED], [66, 118, 11, C_RED]],
+  8: [[34, 42, 10.5, C_BLU], [66, 42, 10.5, C_BLU], [34, 67, 10.5, C_BLU], [66, 67, 10.5, C_BLU], [34, 92, 10.5, C_BLU], [66, 92, 10.5, C_BLU], [34, 117, 10.5, C_BLU], [66, 117, 10.5, C_BLU]],
+  9: [[24, 46, 11, C_GRN], [50, 46, 11, C_GRN], [76, 46, 11, C_GRN], [24, 80, 11, C_RED], [50, 80, 11, C_RED], [76, 80, 11, C_RED], [24, 114, 11, C_BLU], [50, 114, 11, C_BLU], [76, 114, 11, C_BLU]],
+};
+
+function stick(x, y, color, h = 30) {
+  const w = 7;
+  return `<g fill="${color}"><rect x="${x - w / 2}" y="${y - h / 2}" width="${w}" height="${h}" rx="3.5"/>`
+    + `<rect x="${x - w / 2 - 1.5}" y="${y - 2}" width="${w + 3}" height="4" rx="2" fill="#fff" stroke="${color}" stroke-width="1.5"/></g>`;
+}
+
+const STICKS = {
+  2: [[50, 56], [50, 106]],
+  3: [[50, 56], [32, 106], [68, 106]],
+  4: [[34, 56], [66, 56], [34, 106], [66, 106]],
+  5: [[28, 52, C_GRN], [72, 52, C_GRN], [50, 81, C_RED], [28, 110, C_GRN], [72, 110, C_GRN]],
+  6: [[25, 58], [50, 58], [75, 58], [25, 106], [50, 106], [75, 106]],
+  7: [[50, 46, C_RED], [25, 82], [50, 82], [75, 82], [25, 116], [50, 116], [75, 116]],
+  8: [[22, 58], [41, 58], [59, 58], [78, 58], [22, 106], [41, 106], [59, 106], [78, 106]],
+  9: [[25, 48], [50, 48, C_RED], [75, 48], [25, 82], [50, 82, C_RED], [75, 82], [25, 116], [50, 116, C_RED], [75, 116]],
+};
+
+// One bamboo: a little green bird, as on most sets.
+const BIRD = `<g transform="translate(50 82)">
+  <path d="M-30 18 C-18 2 -4 -8 12 -10 C24 -12 30 -22 28 -32 C36 -26 36 -14 28 -6 C40 -4 44 6 38 14 C26 26 0 28 -30 18Z" fill="${C_GRN}"/>
+  <path d="M-30 18 C-38 26 -40 36 -36 44 M-26 20 C-28 32 -24 40 -18 44 M-22 22 C-18 32 -12 38 -4 40" stroke="${C_RED}" stroke-width="4" fill="none" stroke-linecap="round"/>
+  <circle cx="26" cy="-24" r="3" fill="#fff"/><path d="M33 -28 L42 -27 L34 -22Z" fill="${C_RED}"/>
+  <path d="M-4 -4 C2 6 12 8 22 2" stroke="${C_BLU}" stroke-width="4" fill="none" stroke-linecap="round"/></g>`;
+
+const FLOWER_SVG = (petal) => `<g transform="translate(50 84)">
+  <path d="M0 44 C-2 26 2 14 0 6" stroke="${C_GRN}" stroke-width="4" fill="none"/>
+  <path d="M0 30 C-14 24 -20 30 -22 36 C-12 38 -4 36 0 30Z M0 24 C12 16 20 20 22 26 C12 30 4 30 0 24Z" fill="${C_GRN}"/>
+  ${[0, 72, 144, 216, 288].map((a) => `<ellipse cx="0" cy="-14" rx="8" ry="14" fill="${petal}" transform="rotate(${a})"/>`).join('')}
+  <circle r="7" fill="#f2c230"/></g>`;
+
+function tileSvg(k) {
+  let body = '';
+  if (k < 9) {
+    body = corner(k + 1)
+      + `<text x="54" y="70" font-size="40" text-anchor="middle" ${HAN_FONT} fill="${C_BLU}">${CN_NUM[k]}</text>`
+      + `<text x="54" y="120" font-size="44" text-anchor="middle" ${HAN_FONT} fill="${C_RED}">萬</text>`;
+  } else if (k < 18) {
+    const n = k - 8;
+    body = corner(n) + DOTS[n].map(([x, y, r, c]) => dot(x, y, r, c)).join('');
+  } else if (k < 27) {
+    const n = k - 17;
+    body = corner(n) + (n === 1 ? BIRD : STICKS[n].map(([x, y, c]) => stick(x, y, c || C_GRN, n >= 6 ? 26 : 32)).join(''));
+  } else if (k < 31) {
+    body = corner('ESWN'[k - 27])
+      + `<text x="52" y="104" font-size="62" text-anchor="middle" ${HAN_FONT} fill="${C_BLU}">${WINDS[k - 27]}</text>`;
+  } else if (k === 31) {
+    body = corner('R') + `<text x="52" y="106" font-size="66" text-anchor="middle" ${HAN_FONT} fill="${C_RED}">中</text>`;
+  } else if (k === 32) {
+    body = corner('G', C_GRN) + `<text x="52" y="106" font-size="62" text-anchor="middle" ${HAN_FONT} fill="${C_GRN}">發</text>`;
+  } else if (k === 33) {
+    body = `<rect x="24" y="30" width="52" height="80" rx="5" fill="none" stroke="${C_BLU}" stroke-width="6"/>`
+      + `<rect x="33" y="40" width="34" height="60" rx="3" fill="none" stroke="${C_BLU}" stroke-width="3"/>`;
+  } else {
+    const n = ((k - 34) % 4) + 1;
+    const flower = k < 38;
+    body = corner(n) + `<text x="93" y="26" font-size="20" text-anchor="end" ${HAN_FONT} fill="${flower ? '#a8326b' : '#b35c00'}">${flower ? FLOWERS[n - 1] : SEASONS[n - 1]}</text>`
+      + FLOWER_SVG(flower ? '#d23f7c' : '#e0782a');
+  }
+  return `<svg xmlns="${SVGNS}" viewBox="0 0 100 136" aria-hidden="true" focusable="false">${body}</svg>`;
+}
+
 function tile(k, opts = {}) {
   const cls = ['tile'];
   if (opts.size) cls.push(opts.size);
   if (opts.back || k == null) {
     return h('span', { class: [...cls, 'back'].join(' '), 'aria-label': 'hidden tile' });
   }
-  let top = '';
-  let bottom = '';
-  let kind = '';
-  if (k < 9) { top = CN_NUM[k]; bottom = '萬'; kind = 'char'; }
-  else if (k < 18) { top = String(k - 8); bottom = dots(k - 8); kind = 'circ'; }
-  else if (k < 27) { top = String(k - 17); bottom = '條'; kind = 'bam'; }
-  else if (k < 31) { top = WINDS[k - 27]; kind = 'wind'; }
-  else if (k < 34) { top = DRAGONS[k - 31]; kind = ['red', 'green', 'white'][k - 31]; }
-  else if (k < 38) { top = FLOWERS[k - 34]; bottom = String(k - 33); kind = 'flower'; }
-  else { top = SEASONS[k - 38]; bottom = String(k - 37); kind = 'season'; }
   if (opts.selected) cls.push('selected');
   if (opts.drawn) cls.push('drawn');
   if (opts.claimable) cls.push('claimable');
   if (opts.dim) cls.push('dim');
   if (opts.onclick) cls.push('clickable');
-  return h('span', {
-    class: `${cls.join(' ')} ${kind}`,
+  const el = h('span', {
+    class: cls.join(' '),
     title: tileLabel(k),
     'aria-label': tileLabel(k),
-    role: opts.onclick ? 'button' : null,
+    role: opts.onclick ? 'button' : 'img',
     tabindex: opts.onclick ? '0' : null,
     onclick: opts.onclick,
     onkeydown: opts.onclick ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); opts.onclick(); } } : null,
-  }, h('span', { class: 'face' }, top), bottom ? h('span', { class: 'sub' }, bottom) : null);
-}
-
-function dots(n) {
-  return '●'.repeat(Math.min(n, 3)) + (n > 3 ? '+' : '');
+  });
+  el.innerHTML = tileSvg(k);
+  return el;
 }
 
 function meldEl(m) {
@@ -128,7 +225,11 @@ function connect() {
   ws.onopen = () => { state.retry = 0; };
   ws.onmessage = (e) => {
     const msg = JSON.parse(e.data);
-    if (msg.t === 'hello') { state.rules = msg.rules; }
+    if (msg.t === 'hello') {
+      state.rules = msg.rules;
+      state.inviteUrl = msg.inviteUrl || '';
+      if (pendingCode) { send({ t: 'joinCode', code: pendingCode }); clearPendingCode(); }
+    }
     if (msg.t === 'lobby') { state.lobby = msg.tables; if (!state.table && state.view === 'lobby') render(); }
     if (msg.t === 'table') {
       const prevPhase = state.table?.hand?.phase;
@@ -162,6 +263,9 @@ function updateNav() {
 }
 
 function render() {
+  // Don't rebuild the screen under a tile the player is dragging; catch up on drop.
+  if (state.dragging) { state.pendingRender = true; return; }
+  state.pendingRender = false;
   // Keep what the player is typing in chat across re-renders.
   const chatIn = document.querySelector('.chat-form input');
   const kept = chatIn ? { value: chatIn.value, focused: document.activeElement === chatIn } : null;
@@ -223,14 +327,30 @@ function authView() {
 }
 
 function lobbyView() {
+  const code = h('input', {
+    class: 'code-input', placeholder: 'ABCDE', maxlength: '5', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false', 'aria-label': 'Table code',
+    oninput: (e) => { e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); },
+  });
+  const joinForm = h('form', { class: 'card join-code' },
+    h('h2', {}, 'Join a friend\'s table'),
+    h('p', { class: 'muted small' }, 'Type the 5-letter code your friend shared.'),
+    h('div', { class: 'join-row' }, code, h('button', { class: 'primary', type: 'submit' }, 'Join')));
+  joinForm.onsubmit = (e) => {
+    e.preventDefault();
+    if (code.value.length < 5) return toast('Table codes have 5 letters and numbers.');
+    send({ t: 'joinCode', code: code.value });
+  };
+
   const name = h('input', { placeholder: `${state.user.username}'s table`, maxlength: '40' });
   const rounds = h('select', {}, h('option', { value: '1' }, 'East round only (shorter)'), h('option', { value: '4' }, 'Full game (all four winds)'));
+  const priv = h('input', { type: 'checkbox', checked: true });
   const create = h('form', { class: 'card create' },
     h('h2', {}, 'Start a table'),
     h('label', {}, 'Table name', name),
     h('label', {}, 'Length', rounds),
+    h('label', { class: 'check' }, priv, h('span', {}, 'Private: only friends with the code can join')),
     h('button', { class: 'primary', type: 'submit' }, 'Create table'));
-  create.onsubmit = (e) => { e.preventDefault(); send({ t: 'createTable', name: name.value.trim(), rounds: Number(rounds.value) }); };
+  create.onsubmit = (e) => { e.preventDefault(); send({ t: 'createTable', name: name.value.trim(), rounds: Number(rounds.value), private: priv.checked }); };
 
   const list = state.lobby.length
     ? h('ul', { class: 'table-list' }, state.lobby.map((t) => {
@@ -242,11 +362,11 @@ function lobbyView() {
           ? h('span', { class: 'badge' }, 'In play')
           : h('button', { class: filled < 4 ? 'primary' : '', disabled: filled >= 4, onclick: () => send({ t: 'join', tableId: t.id }) }, filled < 4 ? 'Join' : 'Full'));
     }))
-    : h('p', { class: 'muted empty' }, 'No tables yet. Start one and invite friends to join from this lobby.');
+    : h('p', { class: 'muted empty' }, 'No public tables right now. Start a table and share its code with friends.');
 
   return h('section', { class: 'lobby' },
-    h('div', {}, h('h2', {}, 'Open tables'), list),
-    create);
+    h('div', { class: 'lobby-side' }, joinForm, create),
+    h('div', {}, h('h2', {}, 'Public tables'), list));
 }
 
 function waitingRoom(t) {
@@ -261,6 +381,7 @@ function waitingRoom(t) {
   return h('section', { class: 'center' }, h('div', { class: 'card waiting' },
     t.final ? finalStandings(t.final) : null,
     h('h2', {}, t.name),
+    codeBox(t),
     h('p', { class: 'muted' }, `${t.rounds === 4 ? 'Full game (four winds)' : 'East round only'} · minimum to win ${state.rules?.minimumByRound?.join(' / ') || '20 / 22 / 24 / 26'} by round`),
     h('ul', { class: 'seat-list' }, seats),
     hasBots || open ? h('p', { class: 'muted small' }, 'Tables with bots are unranked. Fill every seat with people to count toward the leaderboard.') : null,
@@ -269,6 +390,34 @@ function waitingRoom(t) {
       isHost ? h('button', { class: 'primary', disabled: open > 0, onclick: () => send({ t: 'start' }) }, t.final ? 'Play again' : 'Start game') : h('span', { class: 'muted' }, 'Waiting for the host to start…'),
       h('button', { class: 'ghost', onclick: () => send({ t: 'leave' }) }, 'Leave table')),
     chatBox(t)));
+}
+
+function inviteLink(code) {
+  const base = state.inviteUrl || `${location.origin}/`;
+  return `${base}${base.includes('?') ? '&' : '?'}table=${code}`;
+}
+
+async function shareTable(t) {
+  const url = inviteLink(t.code);
+  const text = `Join my mahjong table "${t.name}". Code: ${t.code}`;
+  try {
+    if (navigator.share) { await navigator.share({ title: 'Play mahjong with me', text, url }); return; }
+  } catch (e) { if (e?.name === 'AbortError') return; }
+  try {
+    await navigator.clipboard.writeText(`${text}\n${url}`);
+    toast('Invite copied. Paste it into WhatsApp or a message.', 'ok');
+  } catch {
+    prompt('Copy this invite:', `${text} ${url}`);
+  }
+}
+
+function codeBox(t, compact = false) {
+  if (!t.code) return null;
+  return h('div', { class: `code-box ${compact ? 'compact' : ''}` },
+    h('span', { class: 'code-label' }, 'Table code'),
+    h('span', { class: 'code', 'aria-label': `Table code ${t.code.split('').join(' ')}` }, t.code),
+    h('button', { class: compact ? 'small' : 'primary', onclick: () => shareTable(t) }, compact ? 'Invite' : 'Invite friends'),
+    compact ? null : h('span', { class: 'muted small' }, t.status === 'playing' ? 'Friends can take over a bot seat with this code.' : 'Friends enter this code under "Join a friend\'s table". Bots can fill the rest; friends can still take a bot\'s seat after you start.'));
 }
 
 function finalStandings(final) {
@@ -304,6 +453,7 @@ function tableView(t) {
     const active = (hv.phase === 'turn' && hv.turn === seat) || hv.claim?.waitingOn?.includes(seat);
     const hidden = pos === 'me' ? null : h('div', { class: 'hidden-hand' },
       p.concealed ? p.concealed.map((k) => tile(k, { size: 'sm' })) : Array.from({ length: p.concealedCount }, () => tile(null, { size: 'xs', back: true })));
+    const count = pos === 'me' ? null : h('span', { class: 'count' }, `${p.concealed ? p.concealed.length : p.concealedCount} tiles`);
     return h('div', { class: `player ${pos} ${active ? 'active' : ''}` },
       h('div', { class: 'nameplate' },
         h('span', { class: 'wind-badge', title: `${WIND_EN[p.seatWind]} seat` }, WINDS[p.seatWind]),
@@ -313,6 +463,7 @@ function tableView(t) {
         s.away ? h('span', { class: 'badge warn' }, 'Away · bot covering') : null,
         h('span', { class: `score ${t.scores[seat] >= 0 ? 'pos' : 'neg'}` }, signed(t.scores[seat])),
         timerFor(t, seat)),
+      count,
       p.flowers.length ? h('div', { class: 'flowers' }, p.flowers.map((f) => tile(f, { size: 'xs' }))) : null,
       h('div', { class: 'melds' }, p.melds.map(meldEl)),
       hidden);
@@ -336,18 +487,19 @@ function tableView(t) {
     playerPanel(rel(2), 'across'),
     playerPanel(rel(3), 'left'),
     h('div', { class: 'pond' },
-      h('div', { class: 'pond-across' }, discardsOf(rel(2))),
-      h('div', { class: 'pond-left' }, discardsOf(rel(3))),
+      h('div', { class: 'pond-across', 'data-who': `${t.seats[rel(2)].name} discarded` }, discardsOf(rel(2))),
+      h('div', { class: 'pond-left', 'data-who': `${t.seats[rel(3)].name} discarded (you can sheung from them)` }, discardsOf(rel(3))),
       center,
-      h('div', { class: 'pond-right' }, discardsOf(rel(1))),
-      h('div', { class: 'pond-me' }, discardsOf(me))),
+      h('div', { class: 'pond-right', 'data-who': `${t.seats[rel(1)].name} discarded` }, discardsOf(rel(1))),
+      h('div', { class: 'pond-me', 'data-who': 'You discarded' }, discardsOf(me))),
     playerPanel(rel(1), 'right'));
 
   return h('section', { class: 'table-wrap' },
     h('div', { class: 'table-main' },
       h('div', { class: 'table-head' },
         h('strong', {}, t.name),
-        h('span', { class: 'muted small' }, `${t.rounds === 4 ? 'Full game' : 'East round'} · ${t.handsPlayed} hand${t.handsPlayed === 1 ? '' : 's'} played`),
+        h('span', { class: 'muted small hide-narrow' }, `${t.rounds === 4 ? 'Full game' : 'East round'} · ${t.handsPlayed} hand${t.handsPlayed === 1 ? '' : 's'} played`),
+        t.seats.some((s) => s.bot) ? codeBox(t, true) : null,
         h('button', { class: 'ghost small', onclick: () => { if (confirm('Leave the game? A bot will play your seat until you come back.')) send({ t: 'leave' }); } }, 'Leave')),
       board,
       myArea(t, hv, me, opts),
@@ -369,16 +521,46 @@ function timerFor(t, seat) {
   return el;
 }
 
+/**
+ * Keep the player's own tile arrangement across updates: tiles they still hold stay
+ * where they put them; new tiles go next to a matching tile, or at the end.
+ */
+function arrange(order, held) {
+  const left = new Map();
+  for (const k of held) left.set(k, (left.get(k) || 0) + 1);
+  const out = [];
+  for (const k of order) {
+    if (left.get(k) > 0) { out.push(k); left.set(k, left.get(k) - 1); }
+  }
+  for (const k of held) {
+    if (!(left.get(k) > 0)) continue;
+    left.set(k, left.get(k) - 1);
+    const at = out.lastIndexOf(k);
+    if (at >= 0) out.splice(at + 1, 0, k); else out.push(k);
+  }
+  return out;
+}
+
+function removeOne(list, k) {
+  const i = list.lastIndexOf(k);
+  if (i >= 0) list.splice(i, 1);
+  return list;
+}
+
 function myArea(t, hv, me, opts) {
   const p = hv.players[me];
   const myTurn = opts?.kind === 'turn';
   const drawn = hv.lastDrawTile;
-  let hand = p.concealed.slice();
-  let drawnTile = null;
-  if (myTurn && drawn != null) {
-    hand.splice(hand.indexOf(drawn), 1);
-    drawnTile = drawn;
-  }
+  const handKey = `${t.id}:${hv.handNumber}:${t.handsPlayed}`;
+  if (state.orderHand !== handKey) { state.orderHand = handKey; state.order = []; state.drawnMerged = null; }
+  const drawKey = `${handKey}:${hv.wallRemaining}`;
+  const separate = myTurn && drawn != null && state.drawnMerged !== drawKey;
+  const held = p.concealed.slice();
+  if (separate) removeOne(held, drawn);
+  const hand = arrange(state.order, held);
+  state.order = hand.slice();
+  const drawnTile = separate ? drawn : null;
+
   const onTile = (k) => (myTurn ? () => {
     if (state.selected === k) { act({ type: 'discard', tile: k }); state.selected = null; return; }
     state.selected = k;
@@ -386,9 +568,16 @@ function myArea(t, hv, me, opts) {
   } : null);
 
   const tiles = h('div', { class: 'my-tiles' },
-    hand.map((k) => tile(k, { onclick: onTile(k), selected: myTurn && state.selected === k })),
+    hand.map((k, i) => {
+      const el = tile(k, { onclick: onTile(k), selected: myTurn && state.selected === k });
+      el.dataset.index = i;
+      return el;
+    }),
     drawnTile != null ? h('span', { class: 'gap' }) : null,
     drawnTile != null ? tile(drawnTile, { onclick: onTile(drawnTile), selected: state.selected === drawnTile, drawn: true }) : null);
+  enableDrag(tiles, { drawKey, drawnTile });
+
+  const sortBtn = h('button', { class: 'ghost small', title: 'Put your tiles back in suit order', onclick: () => { state.order = []; render(); } }, 'Sort');
 
   const actions = h('div', { class: 'actions' });
   if (myTurn) {
@@ -417,9 +606,107 @@ function myArea(t, hv, me, opts) {
       h('span', { class: `score ${t.scores[me] >= 0 ? 'pos' : 'neg'}` }, signed(t.scores[me])),
       timerFor(t, me),
       p.flowers.length ? h('span', { class: 'flowers inline' }, p.flowers.map((f) => tile(f, { size: 'xs' }))) : null,
-      h('span', { class: 'melds inline' }, p.melds.map(meldEl))),
+      h('span', { class: 'melds inline' }, p.melds.map(meldEl)),
+      sortBtn),
+    h('p', { class: 'drag-hint muted small' }, 'Drag tiles to rearrange your hand. Tap a tile, then tap again (or press Discard) to throw it.'),
     tiles,
     actions);
+}
+
+/**
+ * Drag tiles within the hand to rearrange them (mouse and touch). A short press
+ * without moving is still a tap, which selects or discards as before.
+ */
+function enableDrag(container, { drawKey, drawnTile }) {
+  let drag = null;
+
+  const tilesIn = () => [...container.querySelectorAll('.tile[data-index]')].filter((el) => el !== drag?.el);
+
+  // Where the dragged tile would land: before the tile under the pointer's row and position.
+  const dropIndex = (x, y) => {
+    const els = tilesIn();
+    if (!els.length) return 0;
+    let best = null;
+    for (const el of els) {
+      const r = el.getBoundingClientRect();
+      const dy = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+      const dx = Math.abs(x - (r.left + r.width / 2));
+      const score = dy * 4 + dx;
+      if (!best || score < best.score) best = { el, r, score };
+    }
+    const i = Number(best.el.dataset.index);
+    return x > best.r.left + best.r.width / 2 ? i + 1 : i;
+  };
+
+  container.addEventListener('pointerdown', (e) => {
+    const el = e.target.closest('.tile');
+    if (!el || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    const fromDrawn = el.classList.contains('drawn');
+    if (el.dataset.index === undefined && !fromDrawn) return;
+    drag = { el, fromDrawn, startX: e.clientX, startY: e.clientY, moved: false, id: e.pointerId, marker: null, ghost: null, to: null };
+  });
+
+  container.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    if (!drag.moved) {
+      if (Math.hypot(dx, dy) < 8) return;
+      drag.moved = true;
+      state.dragging = true;
+      try { container.setPointerCapture(e.pointerId); } catch {}
+      const r = drag.el.getBoundingClientRect();
+      drag.offX = drag.startX - r.left;
+      drag.offY = drag.startY - r.top;
+      drag.ghost = drag.el.cloneNode(true);
+      drag.ghost.classList.add('drag-ghost');
+      drag.ghost.style.width = `${r.width}px`;
+      drag.ghost.style.height = `${r.height}px`;
+      document.body.append(drag.ghost);
+      drag.el.classList.add('drag-source');
+      drag.marker = h('span', { class: 'drop-marker' });
+    }
+    e.preventDefault();
+    drag.ghost.style.transform = `translate(${e.clientX - drag.offX}px, ${e.clientY - drag.offY}px)`;
+    drag.to = dropIndex(e.clientX, e.clientY);
+    const els = tilesIn();
+    const before = els.find((el) => Number(el.dataset.index) >= drag.to);
+    if (before) container.insertBefore(drag.marker, before);
+    else if (els.length) els[els.length - 1].after(drag.marker);
+    else container.prepend(drag.marker);
+  });
+
+  const finish = (e, cancelled) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const d = drag;
+    drag = null;
+    if (!d.moved) return; // a plain tap: the tile's click handler does the rest
+    d.ghost?.remove();
+    d.marker?.remove();
+    d.el.classList.remove('drag-source');
+    state.dragging = false;
+    // Swallow the click that follows a drag so it doesn't select the tile.
+    const stop = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+    container.addEventListener('click', stop, { capture: true, once: true });
+    setTimeout(() => container.removeEventListener('click', stop, { capture: true }), 50);
+    if (!cancelled && d.to != null) {
+      const order = state.order.slice();
+      let to = d.to;
+      if (d.fromDrawn) {
+        state.drawnMerged = drawKey;
+        order.splice(to, 0, drawnTile);
+      } else {
+        const from = Number(d.el.dataset.index);
+        const [k] = order.splice(from, 1);
+        if (to > from) to -= 1;
+        order.splice(to, 0, k);
+      }
+      state.order = order;
+    }
+    render();
+  };
+  container.addEventListener('pointerup', (e) => finish(e, false));
+  container.addEventListener('pointercancel', (e) => finish(e, true));
 }
 
 function handResult(t, hv) {
@@ -458,7 +745,13 @@ function handResult(t, hv) {
   const net = h('div', { class: 'net' }, t.seats.map((s, i) => h('span', {}, `${s.name} `, h('b', { class: hv.net[i] >= 0 ? 'pos' : 'neg' }, signed(hv.net[i])))));
   const reveal = h('details', { class: 'reveal' }, h('summary', {}, 'Show everyone\'s hands'),
     hv.players.map((p, i) => h('div', { class: 'reveal-row' }, h('b', {}, t.seats[i].name), p.melds.map(meldEl), (p.concealed || []).map((k) => tile(k, { size: 'xs' })))));
-  return h('div', { class: 'overlay' }, h('div', { class: 'card result' }, body, net, pays, reveal, h('div', { class: 'row' }, readyBtn, countdown)));
+  const card = h('div', { class: 'card result' }, body, net, pays, reveal, h('div', { class: 'row' }, readyBtn, countdown));
+  const key = `${t.id}:${t.handsPlayed}`;
+  if (state.shownResult !== key) {
+    state.shownResult = key;
+    requestAnimationFrame(() => card.scrollIntoView({ block: 'start', behavior: 'smooth' }));
+  }
+  return h('div', { class: 'overlay' }, card);
 }
 
 // ---------- leaderboard, profile, rules ----------
@@ -546,7 +839,32 @@ document.getElementById('logout').onclick = async () => {
 };
 
 // Inside a store page the store already shows its own header, so use a compact one.
-try { if (window.self !== window.top) document.body.classList.add('embedded'); } catch { document.body.classList.add('embedded'); }
+const embedded = (() => { try { return window.self !== window.top; } catch { return true; } })();
+if (embedded) {
+  document.body.classList.add('embedded');
+  // Tell the store page how tall the game is, so the page grows with it instead of
+  // showing a box that scrolls inside the page (awkward on phones).
+  let lastH = 0;
+  const report = () => {
+    const hgt = Math.ceil(document.documentElement.scrollHeight);
+    if (Math.abs(hgt - lastH) < 4) return;
+    lastH = hgt;
+    window.parent.postMessage({ type: 'mahjong-height', height: hgt }, '*');
+  };
+  new ResizeObserver(report).observe(document.body);
+  window.addEventListener('load', report);
+  // The store page tells us which part of the game is on screen, so messages
+  // appear where the player is looking rather than at the bottom of a tall frame.
+  window.addEventListener('message', (e) => {
+    const d = e.data;
+    if (!d || d.type !== 'mahjong-viewport' || typeof d.top !== 'number') return;
+    const t = document.getElementById('toast');
+    const top = Math.max(0, Math.min(d.top + d.height - 90, document.documentElement.scrollHeight - 70));
+    t.style.position = 'absolute';
+    t.style.bottom = 'auto';
+    t.style.top = `${top}px`;
+  });
+}
 
 (async () => {
   try {

@@ -28,6 +28,8 @@ export function createServer(opts = {}) {
     rankedWithBots: process.env.RANKED_WITH_BOTS === '1',
     // Sites allowed to show the game inside a page (for example a Shopify store page).
     frameAncestors: process.env.FRAME_ANCESTORS || "'self'",
+    // Page friends are sent to when the host shares a table (the store page with the game).
+    inviteUrl: process.env.INVITE_URL || '',
     rules: DEFAULT_RULES,
     ...opts,
   };
@@ -157,7 +159,7 @@ export function createServer(opts = {}) {
     sockets.get(user.id).add(ws);
     ws.isAlive = true;
     ws.on('pong', () => { ws.isAlive = true; });
-    ws.send(JSON.stringify({ t: 'hello', user, rules: { minimumByRound: config.rules.minimumByRound } }));
+    ws.send(JSON.stringify({ t: 'hello', user, rules: { minimumByRound: config.rules.minimumByRound }, inviteUrl: config.inviteUrl }));
     ws.send(JSON.stringify({ t: 'lobby', tables: tables.lobbyList() }));
     tables.connected(user);
 
@@ -168,6 +170,7 @@ export function createServer(opts = {}) {
         switch (msg.t) {
           case 'createTable': tables.createTable(user, msg); break;
           case 'join': tables.join(user, msg.tableId); break;
+          case 'joinCode': tables.joinCode(user, msg.code); break;
           case 'leave': tables.leave(user); ws.send(JSON.stringify({ t: 'table', table: null })); break;
           case 'addBot': tables.addBot(user, msg.tableId); break;
           case 'removeSeat': tables.removeSeat(user, msg.tableId, Number(msg.seat)); break;

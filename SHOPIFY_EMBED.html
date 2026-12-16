@@ -1,6 +1,29 @@
 <!-- Paste into the Shopify page (Online Store > Pages > Mahjong > Show HTML). -->
-<div style="max-width:1400px;margin:0 auto;">
-  <iframe src="https://play.asanawellnesspk.com/" title="Play Mahjong"
-          style="width:100%;height:1000px;min-height:85vh;border:0;border-radius:12px;"
-          allow="clipboard-write" loading="eager"></iframe>
+<div id="mahjong-wrap" style="max-width:1400px;margin:0 auto;">
+  <iframe id="mahjong-frame" title="Play Mahjong"
+          style="width:100%;height:900px;border:0;border-radius:12px;display:block;"
+          allow="clipboard-write; web-share" loading="eager"></iframe>
 </div>
+<script>
+(function () {
+  var GAME = 'https://mahjong-house.onrender.com';
+  var f = document.getElementById('mahjong-frame');
+  // Pass an invite code (?table=ABCDE) from this page's link through to the game.
+  var code = new URLSearchParams(location.search).get('table');
+  f.src = GAME + '/' + (code ? '?table=' + encodeURIComponent(code) : '');
+  // The game reports its height so the page scrolls normally on phones.
+  window.addEventListener('message', function (e) {
+    if (e.origin !== GAME || !e.data || e.data.type !== 'mahjong-height') return;
+    f.style.height = Math.max(400, e.data.height) + 'px';
+  });
+  // Tell the game which part of it is on screen, so its messages show where you're looking.
+  function view() {
+    if (!f.contentWindow) return;
+    var r = f.getBoundingClientRect();
+    f.contentWindow.postMessage({ type: 'mahjong-viewport', top: -r.top, height: window.innerHeight }, GAME);
+  }
+  window.addEventListener('scroll', view, { passive: true });
+  window.addEventListener('resize', view);
+  f.addEventListener('load', view);
+})();
+</script>
