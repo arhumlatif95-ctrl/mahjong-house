@@ -792,18 +792,22 @@ function enableDrag(container, { drawKey, drawnTile }) {
 
 function handResult(t, hv) {
   const r = hv.result;
-  const nextIn = t.nextHandAt ? Math.max(0, Math.ceil((t.nextHandAt - (Date.now() + state.clockSkew)) / 1000)) : null;
-  const readyBtn = h('button', { class: 'primary', disabled: t.ready.includes(t.mySeat), onclick: () => act({ type: 'ready' }) },
-    t.ready.includes(t.mySeat) ? 'Waiting for others…' : 'Next hand');
+  const iAmReady = t.ready.includes(t.mySeat);
+  const readyBtn = h('button', { class: 'primary', disabled: iAmReady, onclick: () => act({ type: 'ready' }) },
+    iAmReady ? 'Waiting for the others…' : 'Ready for the next hand');
+  // Who still needs to press Ready (bots and players who stepped away don't count).
+  const people = t.seats.map((s, i) => ({ s, i })).filter(({ s }) => !s.bot && !s.away);
+  const readyList = h('div', { class: 'ready-list' }, people.map(({ s, i }) =>
+    h('span', { class: `ready-chip ${t.ready.includes(i) ? 'yes' : ''}` }, t.ready.includes(i) ? '✓ ' : '… ', i === t.mySeat ? 'You' : s.name)));
   const countdown = h('span', { class: 'muted small' });
   const tick = () => {
     if (!t.nextHandAt) return;
     const left = Math.max(0, Math.ceil((t.nextHandAt - (Date.now() + state.clockSkew)) / 1000));
-    countdown.textContent = `Next hand starts in ${left}s`;
+    // Only mention the fallback near the end, so nobody feels rushed while reading the score.
+    countdown.textContent = left <= 60 ? `Starting anyway in ${left}s` : '';
     if (left > 0 && countdown.isConnected) setTimeout(tick, 500);
   };
   tick();
-  void nextIn;
 
   let body;
   if (r.type === 'draw') {
@@ -829,7 +833,7 @@ function handResult(t, hv) {
   const net = h('div', { class: 'net' }, t.seats.map((s, i) => h('span', {}, `${s.name} `, h('b', { class: hv.net[i] >= 0 ? 'pos' : 'neg' }, signed(hv.net[i])))));
   const reveal = h('details', { class: 'reveal' }, h('summary', {}, 'Show everyone\'s hands'),
     hv.players.map((p, i) => h('div', { class: 'reveal-row' }, h('b', {}, t.seats[i].name), p.melds.map(meldEl), (p.concealed || []).map((k) => tile(k, { size: 'xs' })))));
-  const card = h('div', { class: 'card result' }, body, net, pays, reveal, h('div', { class: 'row' }, readyBtn, countdown));
+  const card = h('div', { class: 'card result' }, body, net, pays, reveal, h('div', { class: 'row' }, readyBtn, readyList, countdown));
   const key = `${t.id}:${t.handsPlayed}`;
   if (state.shownResult !== key) {
     state.shownResult = key;

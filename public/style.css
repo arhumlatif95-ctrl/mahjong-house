@@ -165,6 +165,11 @@ input, select { padding: .55rem .7rem; border: 1px solid #c9bfa5; border-radius:
 .badge.closed { background: #6b2d8a; color: #fff; }
 button.close-btn { background: #6b2d8a; color: #fff; border-color: #6b2d8a; font-weight: 600; }
 
+/* Ready for the next hand */
+.ready-list { display: flex; flex-wrap: wrap; gap: .35rem; }
+.ready-chip { font-size: .85rem; padding: .2rem .55rem; border-radius: 99px; background: #eee6d0; color: var(--muted); }
+.ready-chip.yes { background: #cfe8d7; color: #14502b; font-weight: 600; }
+
 /* Join by code, private tables, invites */
 .lobby-side { display: grid; gap: 1rem; align-content: start; }
 .join-row { display: flex; gap: .5rem; }

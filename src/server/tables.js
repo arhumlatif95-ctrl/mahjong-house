@@ -245,6 +245,10 @@ export class TableManager {
         t.nextHandAt = Date.now() + this.config.nextHandSeconds * 1000;
         clearTimeout(t.nextTimer);
         t.nextTimer = setTimeout(() => this.nextHand(t), this.config.nextHandSeconds * 1000);
+      } else {
+        // Someone who hadn't pressed Ready may have left: start if everyone left is ready.
+        const humans = t.seats.map((s, i) => (!s.bot && !s.away ? i : -1)).filter((i) => i >= 0);
+        if (humans.length && humans.every((i) => t.ready?.has(i))) return this.nextHand(t);
       }
       return this.pushTable(t);
     }

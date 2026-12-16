@@ -23,7 +23,9 @@ export function createServer(opts = {}) {
     turnSeconds: Number(process.env.TURN_SECONDS || 30),
     claimSeconds: Number(process.env.CLAIM_SECONDS || 10),
     botDelayMs: Number(process.env.BOT_DELAY_MS || 1000),
-    nextHandSeconds: Number(process.env.NEXT_HAND_SECONDS || 20),
+    // The next hand waits for every player to press Ready; this is only a fallback
+    // so one idle player can't hold the table forever.
+    nextHandSeconds: Number(process.env.NEXT_HAND_SECONDS || 300),
     awaySeconds: Number(process.env.AWAY_SECONDS || 15),
     rankedWithBots: process.env.RANKED_WITH_BOTS === '1',
     // Sites allowed to show the game inside a page (for example a Shopify store page).

@@ -35,7 +35,7 @@ All settings are environment variables:
 | `COOKIE_SECURE` | off | Set to `1` when the site is served over HTTPS |
 | `TURN_SECONDS` | 30 | Time to discard before the tile you drew is discarded for you |
 | `CLAIM_SECONDS` | 10 | Time to claim a discard before you pass automatically |
-| `NEXT_HAND_SECONDS` | 20 | Pause after each hand (it starts sooner once everyone clicks Next hand) |
+| `NEXT_HAND_SECONDS` | 300 | After a hand, the next starts when every player presses Ready; this is the fallback if someone never does |
 | `AWAY_SECONDS` | 15 | Grace period after a disconnect before a bot covers the seat |
 | `BOT_DELAY_MS` | 1000 | How long bots take to play |
 | `RANKED_WITH_BOTS` | off | Set to `1` to count games with bots on the leaderboard |
