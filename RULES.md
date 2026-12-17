@@ -30,7 +30,7 @@ Stacking: items add together, except that a bigger version of the same pattern r
 - **Fully Concealed:** no exposed melds; concealed gongs are allowed.
 - **Fully Exposed:** all five sets exposed.
 - **Early wins:** the single highest one that applies. Heavenly = winning on your first draw with no claims yet. Earthly = winning on the dealer's first discard. Human Hand = a non-dealer winning on a discard within the first 4 discards, before any claim. Within 7 = any win within the first 7 discards.
-- **Two Suit Hand:** exactly two suits, with honors allowed. **5 Suits:** all three suits plus at least one dragon and one wind.
+- **Two Suit Hand:** exactly two of the three number suits and no winds or dragons (they count as suits of their own, as in "5 Suits"). With no flowers either, it scores the 15-point version instead. **5 Suits:** all three suits plus at least one dragon and one wind.
 - **Step-Up:** three sheungs starting on consecutive numbers (for example 123, 234, 345), in any suits. **All Step-Up:** five sheungs that all step up.
 - **Brothers:** identical sheungs in the same suit. **Sisters:** sheungs with the same numbers in different suits. The 4-set and 5-set tiers count every sheung with those numbers.
 - **Sister Pongs:** pongs of the same number in different suits. **Uncle Pongs:** pongs of consecutive numbers in one suit. The 80-point version needs five in a row plus the next number as the pair.

@@ -268,3 +268,17 @@ test('after closing, the hand is locked: only the drawn tile can go, no pong or 
   const other = g.players[0].concealed.find((k) => k !== g.lastDraw.tile);
   assert.throws(() => g.act(0, { type: 'discard', tile: other }), /closed/);
 });
+
+test('Two Suit Hand needs no winds or dragons (they are suits of their own)', () => {
+  // Characters and circles plus South, Red Dragon and North: four "suits", not two.
+  const withHonors = score('SSS 222m 555p CCC 999m NN', { win: '9m', flowers: '1f' });
+  assert.ok(!keys(withHonors).includes('twoSuit'));
+  assert.ok(!keys(withHonors).includes('twoSuitClean'));
+  // Only characters and circles, with a flower: 5.
+  const two = score('123m 456m 789p 234p 678m 55p', { win: '5p', flowers: '1f' });
+  assert.ok(keys(two).includes('twoSuit'));
+  // Same with no flowers: the 15-point version instead.
+  const clean = score('123m 456m 789p 234p 678m 55p', { win: '5p' });
+  assert.ok(keys(clean).includes('twoSuitClean'));
+  assert.ok(!keys(clean).includes('twoSuit'));
+});

@@ -155,7 +155,9 @@ function suitItems(w, rules) {
   else if (suits.size === 1 && !hasHonor) out.push(item('pure', 'Pure Suit, No Honors', P.pure));
   else if (suits.size === 1) out.push(item('semiPure', 'Semi-Pure (one suit with honors)', P.semiPure));
   else if (suits.size === 2 && !hasHonor && w.flowers.length === 0) out.push(item('twoSuitClean', 'Two Suits, No Honors, No Flowers', P.twoSuitClean));
-  else if (suits.size === 2) out.push(item('twoSuit', 'Two Suit Hand', P.twoSuit));
+  // Winds and dragons count as suits of their own (the card's "5 Suits"), so a
+  // Two Suit Hand has no honors; the 15-point version also has no flowers.
+  else if (suits.size === 2 && !hasHonor) out.push(item('twoSuit', 'Two Suit Hand', P.twoSuit));
   else if (suits.size === 3 && hasWind && hasDragon) out.push(item('fiveTypes', '5 Suits (3 suits, dragons and winds)', P.fiveTypes));
 
   // Special colour hands
