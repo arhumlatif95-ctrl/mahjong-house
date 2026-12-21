@@ -284,6 +284,7 @@ export function createServer(opts = {}) {
           case 'joinCode': tables.joinCode(user, msg.code); break;
           case 'leave': tables.leave(user); ws.send(JSON.stringify({ t: 'table', table: null })); break;
           case 'addBot': tables.addBot(user, msg.tableId); break;
+          case 'setTurnSeconds': tables.setTurnSeconds(user, msg.seconds); break;
           case 'removeSeat': tables.removeSeat(user, msg.tableId, Number(msg.seat)); break;
           case 'start': tables.start(user); break;
           case 'act': tables.act(user, msg.action); break;

@@ -322,3 +322,25 @@ test('password: admin reset gives a one-time temporary password, member must cha
   assert.equal((await post(base, '/api/login', { username: 'sana', password: 'newpass99' })).status, 200);
   app.server.close();
 });
+
+test('each table sets its own turn time, from 10 seconds up to a minute', { timeout: 20000 }, async () => {
+  const { app, base } = await start();
+  const a = client(base, await register(base, 'timer'));
+  await a.ready;
+  a.send({ t: 'createTable', name: 'Slow', rounds: 1, turnSeconds: 60 });
+  await a.until(() => a.table);
+  assert.equal(a.table.turnSeconds, 60);
+  a.send({ t: 'setTurnSeconds', seconds: 500 });
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(a.table.turnSeconds, 60, 'capped at a minute');
+  a.send({ t: 'setTurnSeconds', seconds: 15 });
+  await a.until(() => a.table.turnSeconds === 15);
+  for (let i = 0; i < 3; i++) a.send({ t: 'addBot' });
+  await a.until(() => a.table.seats.every(Boolean));
+  a.send({ t: 'start' });
+  await a.until(() => a.table.hand?.phase === 'turn' && a.table.hand.turn === a.table.mySeat && a.table.deadlines?.[a.table.mySeat], 10000);
+  const left = (a.table.deadlines[a.table.mySeat] - Date.now()) / 1000;
+  assert.ok(left > 12 && left <= 15.5, `turn timer ${left}s`);
+  a.ws.close();
+  app.server.close();
+});

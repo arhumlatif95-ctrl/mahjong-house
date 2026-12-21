@@ -8,6 +8,13 @@ const BOT_NAMES = ['Lotus', 'Jade', 'Peony', 'Bamboo', 'Plum', 'Orchid', 'Willow
 // Table codes avoid look-alike characters (0/O, 1/I/L) so they are easy to read out.
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const CODE_LEN = 5;
+// Each table chooses its own turn time, up to a minute.
+const TURN_MIN = 10;
+const TURN_MAX = 60;
+const clampTurn = (v, dflt) => {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) && n > 0 ? Math.min(TURN_MAX, Math.max(TURN_MIN, n)) : dflt;
+};
 
 export class TableManager {
   /**
@@ -67,12 +74,13 @@ export class TableManager {
     }
   }
 
-  createTable(user, { name, rounds, private: isPrivate }) {
+  createTable(user, { name, rounds, private: isPrivate, turnSeconds }) {
     this.leaveCurrent(user);
     const t = {
       id: this.nextId++,
       code: this.newCode(),
       private: isPrivate === true,
+      turnSeconds: clampTurn(turnSeconds, this.config.turnSeconds),
       name: String(name || `${user.username}'s table`).slice(0, 40),
       rounds: rounds === 4 ? 4 : 1,
       hostId: user.id,
@@ -189,6 +197,13 @@ export class TableManager {
     this.pushTable(t);
   }
 
+  setTurnSeconds(user, seconds) {
+    const t = this.requireHost(user);
+    if (t.status === 'playing') throw new GameError('Change the turn time between games');
+    t.turnSeconds = clampTurn(seconds, t.turnSeconds);
+    this.pushTable(t);
+  }
+
   removeSeat(user, tableId, index) {
     const t = this.requireHost(user, tableId);
     if (t.status !== 'waiting') throw new GameError('Game already started');
@@ -287,7 +302,7 @@ export class TableManager {
         // Closed hand and the drawn tile doesn't win: it goes straight out.
         t.timers.set(seat, setTimeout(() => this.runSafely(t, () => hand.autoAction(seat)), this.config.lockedDiscardMs ?? 1200));
       } else {
-        const secs = hand.phase === 'turn' ? this.config.turnSeconds : this.config.claimSeconds;
+        const secs = hand.phase === 'turn' ? (t.turnSeconds ?? this.config.turnSeconds) : this.config.claimSeconds;
         t.deadlines[seat] = Date.now() + secs * 1000;
         t.timers.set(seat, setTimeout(() => this.runSafely(t, () => hand.autoAction(seat)), secs * 1000));
       }
@@ -380,6 +395,7 @@ export class TableManager {
       id: t.id,
       code: t.code,
       private: t.private,
+      turnSeconds: t.turnSeconds,
       name: t.name,
       rounds: t.rounds,
       status: t.status,

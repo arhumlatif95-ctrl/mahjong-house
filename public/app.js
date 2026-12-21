@@ -412,13 +412,15 @@ function lobbyView() {
   const name = h('input', { placeholder: `${state.user.username}'s table`, maxlength: '40' });
   const rounds = h('select', {}, h('option', { value: '1' }, 'East round only (shorter)'), h('option', { value: '4' }, 'Full game (all four winds)'));
   const priv = h('input', { type: 'checkbox', checked: true });
+  const turn = turnSelect(30);
   const create = h('form', { class: 'card create' },
     h('h2', {}, 'Start a table'),
     h('label', {}, 'Table name', name),
     h('label', {}, 'Length', rounds),
+    h('label', {}, 'Time per turn', turn),
     h('label', { class: 'check' }, priv, h('span', {}, 'Private: only friends with the code can join')),
     h('button', { class: 'primary', type: 'submit' }, 'Create table'));
-  create.onsubmit = (e) => { e.preventDefault(); send({ t: 'createTable', name: name.value.trim(), rounds: Number(rounds.value), private: priv.checked }); };
+  create.onsubmit = (e) => { e.preventDefault(); send({ t: 'createTable', name: name.value.trim(), rounds: Number(rounds.value), private: priv.checked, turnSeconds: Number(turn.value) }); };
 
   const list = state.lobby.length
     ? h('ul', { class: 'table-list' }, state.lobby.map((t) => {
@@ -437,6 +439,12 @@ function lobbyView() {
     h('div', {}, h('h2', {}, 'Public tables'), list));
 }
 
+function turnSelect(current) {
+  const sel = h('select', {}, [15, 20, 30, 45, 60].map((s) => h('option', { value: String(s) }, s === 60 ? '1 minute' : `${s} seconds`)));
+  sel.value = String([15, 20, 30, 45, 60].includes(current) ? current : 30);
+  return sel;
+}
+
 function waitingRoom(t) {
   const isHost = t.hostId === state.user.id;
   const seats = t.seats.map((s, i) => h('li', { class: `seat-row ${s ? '' : 'open'}` },
@@ -450,7 +458,12 @@ function waitingRoom(t) {
     t.final ? finalStandings(t.final) : null,
     h('h2', {}, t.name),
     codeBox(t),
-    h('p', { class: 'muted' }, `${t.rounds === 4 ? 'Full game (four winds)' : 'East round only'} · minimum to win ${state.rules?.minimumByRound?.join(' / ') || '20 / 22 / 24 / 26'} by round`),
+    isHost ? h('label', { class: 'turn-setting' }, 'Time per turn ', (() => {
+      const sel = turnSelect(t.turnSeconds);
+      sel.onchange = () => send({ t: 'setTurnSeconds', seconds: Number(sel.value) });
+      return sel;
+    })()) : null,
+    h('p', { class: 'muted' }, `${t.rounds === 4 ? 'Full game (four winds)' : 'East round only'} · ${t.turnSeconds || 30}s per turn · minimum to win ${state.rules?.minimumByRound?.join(' / ') || '20 / 22 / 24 / 26'} by round`),
     h('ul', { class: 'seat-list' }, seats),
     hasBots || open ? h('p', { class: 'muted small' }, 'Tables with bots are unranked. Fill every seat with people to count toward the leaderboard.') : null,
     h('div', { class: 'row' },
@@ -561,8 +574,8 @@ function tableView(t) {
         h('span', { class: 'wind-badge', title: `${WIND_EN[p.seatWind]} seat` }, WINDS[p.seatWind]),
         h('span', { class: 'pname' }, s.name),
         hv.dealer === seat ? h('span', { class: 'badge dealer', title: 'Dealer' }, 'Dealer') : null,
-        s.bot ? h('span', { class: 'badge' }, 'Bot') : null,
-        s.away ? h('span', { class: 'badge warn' }, 'Away · bot covering') : null,
+        s.bot ? h('span', { class: 'badge hide-narrow' }, 'Bot') : null,
+        s.away ? h('span', { class: 'badge warn', title: 'Away: a bot is playing for them' }, h('span', { class: 'hide-narrow' }, 'Away · bot covering'), h('span', { class: 'show-narrow' }, 'Away')) : null,
         p.closed ? h('span', { class: 'badge closed', title: 'Closed: one tile from winning, hand locked' }, 'Closed') : null,
         h('span', { class: `score ${t.scores[seat] >= 0 ? 'pos' : 'neg'}` }, signed(t.scores[seat])),
         timerFor(t, seat)),
