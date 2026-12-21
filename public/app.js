@@ -333,6 +333,8 @@ function renderView() {
   for (const b of document.querySelectorAll('#nav [data-view]')) b.classList.toggle('active', b.dataset.view === state.view && !(state.table && state.view === 'lobby'));
   $app.replaceChildren();
   if (!state.user) return $app.append(authView());
+  // After the studio reset their password, members must choose their own first.
+  if (state.user.mustChangePassword) return $app.append(passwordForm({ forced: true }));
   if (state.view === 'leaderboard') return $app.append(leaderboardView());
   if (state.view === 'rules') return $app.append(rulesView());
   if (state.view === 'profile') return $app.append(profileView());
@@ -379,6 +381,7 @@ function authView() {
         username: user.value, password: pass.value, fullName: fullName.value, phone: phone.value, email: email.value,
       });
       const meInfo = await api('/api/me');
+      state.typedPassword = pass.value; // only kept in memory, to fill in "current password" if a change is required
       state.user = meInfo.user;
       state.access = meInfo.access;
       void u;
@@ -920,6 +923,37 @@ function leaderboardView() {
   return wrap;
 }
 
+function passwordForm({ forced = false } = {}) {
+  const current = h('input', { type: 'password', autocomplete: 'current-password', required: true });
+  const next = h('input', { type: 'password', autocomplete: 'new-password', minlength: '6', required: true });
+  const again = h('input', { type: 'password', autocomplete: 'new-password', minlength: '6', required: true });
+  const err = h('p', { class: 'form-error', role: 'alert' });
+  const knowCurrent = forced && state.typedPassword;
+  if (knowCurrent) current.value = state.typedPassword;
+  const form = h('form', { class: forced ? 'card auth' : 'pw-form' },
+    h('h2', {}, forced ? 'Choose a new password' : 'Change password'),
+    forced ? h('p', { class: 'muted small' }, 'You signed in with a temporary password from the studio. Pick your own password to continue.') : null,
+    knowCurrent ? null : h('label', {}, forced ? 'Temporary password' : 'Current password', current),
+    h('label', {}, 'New password (at least 6 characters)', next),
+    h('label', {}, 'New password again', again),
+    err,
+    h('button', { class: 'primary', type: 'submit' }, 'Save new password'));
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    err.textContent = '';
+    if (next.value !== again.value) { err.textContent = 'The two new passwords don\'t match.'; return; }
+    try {
+      await api('/api/password', { current: current.value, next: next.value });
+      state.typedPassword = null;
+      state.user.mustChangePassword = false;
+      toast('Password changed.', 'ok');
+      if (forced) render();
+      else { current.value = next.value = again.value = ''; }
+    } catch (ex) { err.textContent = ex.message; }
+  };
+  return forced ? h('div', { class: 'center' }, form) : form;
+}
+
 function profileView() {
   const wrap = h('section', { class: 'card wide' }, h('h2', {}, state.user.username), h('p', { class: 'muted' }, 'Loading…'));
   api('/api/me').then(({ stats, recent }) => {
@@ -930,7 +964,8 @@ function profileView() {
       h('h3', {}, 'Recent games'),
       recent.length ? h('table', { class: 'board-table' }, h('tbody', {}, recent.map((r) => h('tr', {},
         h('td', {}, new Date(r.ended_at).toLocaleString()), h('td', {}, r.table_name), h('td', {}, `#${r.place}`),
-        h('td', { class: `num ${r.score >= 0 ? 'pos' : 'neg'}` }, signed(r.score)), h('td', {}, r.ranked ? 'Ranked' : 'Unranked'))))) : h('p', { class: 'muted' }, 'Nothing yet.'));
+        h('td', { class: `num ${r.score >= 0 ? 'pos' : 'neg'}` }, signed(r.score)), h('td', {}, r.ranked ? 'Ranked' : 'Unranked'))))) : h('p', { class: 'muted' }, 'Nothing yet.'),
+      passwordForm());
   }).catch((e) => toast(e.message));
   return wrap;
 }
@@ -1015,6 +1050,7 @@ function adminMembers() {
             h('td', {}, active ? h('span', { class: `badge ${left <= 7 ? 'warn' : 'ok'}` }, `Until ${fmtDate(m.access_until)}`) : h('span', { class: 'badge' }, m.access_until ? `Ended ${fmtDate(m.access_until)}` : 'Not paid')),
             h('td', { class: 'admin-actions' },
               h('button', { class: 'small', onclick: () => change(m, 30) }, '+30 days'),
+              h('button', { class: 'small ghost', onclick: () => reset(m) }, 'Reset password'),
               active ? h('button', { class: 'small ghost', onclick: () => end(m) }, 'End') : null));
         }))));
   };
@@ -1023,6 +1059,24 @@ function adminMembers() {
   };
   const change = async (m, days) => {
     try { await api('/api/admin/extend', { userId: m.id, days }); toast(`${days} days added for ${m.full_name || m.username}.`, 'ok'); load(); } catch (e) { toast(e.message); }
+  };
+  const notice = h('div', {});
+  const reset = async (m) => {
+    const who = m.full_name || m.username;
+    if (!confirm(`Reset ${who}'s password? They'll be signed out and get a temporary password, then choose a new one when they sign in.`)) return;
+    try {
+      const r = await api('/api/admin/reset-password', { userId: m.id });
+      const msg = `Hi ${m.full_name?.split(' ')[0] || m.username}, your mahjong password has been reset. Sign in with username ${r.username} and temporary password ${r.tempPassword}, then choose a new password.`;
+      const wa = String(m.phone || '').replace(/[^\d]/g, '');
+      notice.replaceChildren(h('div', { class: 'new-codes' },
+        h('strong', {}, `Temporary password for ${who}`),
+        h('div', { class: 'mono big' }, r.tempPassword),
+        h('span', { class: 'muted small' }, `Username: ${r.username}. It works once: they'll be asked to pick their own password straight away.`),
+        h('div', { class: 'row' },
+          wa ? h('a', { class: 'button primary', href: `https://wa.me/${wa}?text=${encodeURIComponent(msg)}`, target: '_blank', rel: 'noopener' }, 'Send on WhatsApp') : null,
+          h('button', { onclick: async () => { try { await navigator.clipboard.writeText(msg); toast('Message copied.', 'ok'); } catch { prompt('Copy:', msg); } } }, 'Copy message'))));
+      notice.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    } catch (e) { toast(e.message); }
   };
   const end = async (m) => {
     if (!confirm(`End ${m.full_name || m.username}'s membership now? They'll be limited to practising against bots.`)) return;
@@ -1040,7 +1094,7 @@ function adminMembers() {
   };
   search.oninput = () => data && draw();
   filter.onchange = () => data && draw();
-  box.replaceChildren(h('div', { class: 'row admin-tools' }, search, filter, h('button', { onclick: () => data && csv() }, 'Download list (CSV)')), tableEl);
+  box.replaceChildren(h('div', { class: 'row admin-tools' }, search, filter, h('button', { onclick: () => data && csv() }, 'Download list (CSV)')), notice, tableEl);
   load();
   return box;
 }

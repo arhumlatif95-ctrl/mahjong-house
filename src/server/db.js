@@ -65,7 +65,7 @@ export function openDb(file) {
   `);
   // Member details and paid-until date, added to databases created before memberships.
   const cols = new Set(db.prepare('PRAGMA table_info(users)').all().map((c) => c.name));
-  for (const [name, type] of [['full_name', 'TEXT'], ['phone', 'TEXT'], ['email', 'TEXT'], ['access_until', 'INTEGER NOT NULL DEFAULT 0'], ['last_seen', 'INTEGER']]) {
+  for (const [name, type] of [['full_name', 'TEXT'], ['phone', 'TEXT'], ['email', 'TEXT'], ['access_until', 'INTEGER NOT NULL DEFAULT 0'], ['last_seen', 'INTEGER'], ['must_change_password', 'INTEGER NOT NULL DEFAULT 0']]) {
     if (!cols.has(name)) db.exec(`ALTER TABLE users ADD COLUMN ${name} ${type}`);
   }
 
@@ -88,6 +88,9 @@ export function openDb(file) {
     codes: db.prepare(`SELECT c.code, c.days, c.note, c.created_at, c.used_at, u.username AS used_by_name, u.full_name AS used_by_full
       FROM access_codes c LEFT JOIN users u ON u.id = c.used_by ORDER BY c.created_at DESC LIMIT 200`),
     deleteSession: db.prepare('DELETE FROM sessions WHERE token = ?'),
+    deleteUserSessions: db.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?'),
+    setPassword: db.prepare('UPDATE users SET pass_hash = ?, must_change_password = ? WHERE id = ?'),
+    passInfo: db.prepare('SELECT pass_hash, must_change_password FROM users WHERE id = ?'),
     purgeSessions: db.prepare('DELETE FROM sessions WHERE expires_at <= ?'),
     insertMatch: db.prepare('INSERT INTO matches (table_name, rounds, ranked, hands, started_at, ended_at) VALUES (?, ?, ?, ?, ?, ?)'),
     insertPlayer: db.prepare('INSERT INTO match_players (match_id, seat, user_id, name, score, place) VALUES (?, ?, ?, ?, ?, ?)'),
@@ -115,6 +118,10 @@ export function openDb(file) {
     createSession: (token, userId, ttlMs) => q.createSession.run(token, userId, Date.now() + ttlMs),
     sessionUser: (token) => (token ? q.session.get(token, Date.now()) : undefined),
     deleteSession: (token) => q.deleteSession.run(token),
+    /** Sign the user out everywhere except (optionally) the given session. */
+    deleteUserSessions: (userId, keepToken = '') => q.deleteUserSessions.run(userId, keepToken),
+    setPassword: (userId, hash, mustChange) => q.setPassword.run(hash, mustChange ? 1 : 0, userId),
+    passInfo: (userId) => q.passInfo.get(userId),
     purgeSessions: () => q.purgeSessions.run(Date.now()),
 
     // ---------- memberships ----------

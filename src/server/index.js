@@ -67,6 +67,12 @@ export function createServer(opts = {}) {
     const part = () => Array.from(randomBytes(4), (b) => CODE_ABC[b % CODE_ABC.length]).join('');
     return `${part()}-${part()}`;
   };
+  // Temporary passwords: easy to read out or send on WhatsApp, e.g. "jade-4827".
+  const TEMP_WORDS = ['jade', 'lotus', 'pearl', 'plum', 'peony', 'tiger', 'crane', 'river', 'cloud', 'maple', 'amber', 'cedar'];
+  const tempPassword = () => {
+    const b = randomBytes(4);
+    return `${TEMP_WORDS[b[0] % TEMP_WORDS.length]}-${String(b.readUInt16BE(1) % 9000 + 1000)}`;
+  };
   const normCode = (c) => {
     const x = String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
     return x.length === 8 ? `${x.slice(0, 4)}-${x.slice(4)}` : null;
@@ -143,7 +149,23 @@ export function createServer(opts = {}) {
       const u = currentUser(req);
       if (!u) return json(res, 401, { error: 'Not signed in' });
       db.touch(u.id);
-      return json(res, 200, { user: { ...u, isAdmin: isAdmin(u) }, access: accessOf(u), ...db.profile(u.id) });
+      return json(res, 200, { user: { ...u, isAdmin: isAdmin(u), mustChangePassword: !!db.passInfo(u.id)?.must_change_password }, access: accessOf(u), ...db.profile(u.id) });
+    }
+    if (p === '/api/password') {
+      if (req.method !== 'POST') return json(res, 405, { error: 'POST only' });
+      const u = currentUser(req);
+      if (!u) return json(res, 401, { error: 'Not signed in' });
+      if (!authLimit(ipOf(req))) return json(res, 429, { error: 'Too many attempts. Wait a minute and try again.' });
+      const body = await readBody(req);
+      const current = String(body.current || '');
+      const next = String(body.next || '');
+      const info = db.passInfo(u.id);
+      if (!(await verifyPassword(current, info.pass_hash))) return json(res, 400, { error: 'Your current password isn\'t right.' });
+      if (next.length < 6) return json(res, 400, { error: 'New password must be at least 6 characters.' });
+      if (next === current) return json(res, 400, { error: 'Choose a password different from the current one.' });
+      db.setPassword(u.id, await hashPassword(next), false);
+      db.deleteUserSessions(u.id, sidOf(req)); // sign out other devices
+      return json(res, 200, { ok: true });
     }
     if (p === '/api/redeem') {
       if (req.method !== 'POST') return json(res, 405, { error: 'POST only' });
@@ -184,6 +206,15 @@ export function createServer(opts = {}) {
         if (!db.userById(id) || !days) return json(res, 400, { error: 'Bad request' });
         db.extendAccess(id, days, days > 0 ? 'added by admin' : 'removed by admin', u.id);
         return json(res, 200, { ok: true });
+      }
+      if (p === '/api/admin/reset-password') {
+        const id = Number(body.userId);
+        const target = db.userById(id);
+        if (!target) return json(res, 400, { error: 'Bad request' });
+        const temp = tempPassword();
+        db.setPassword(id, await hashPassword(temp), true);
+        db.deleteUserSessions(id); // sign them out everywhere
+        return json(res, 200, { username: target.username, tempPassword: temp });
       }
       if (p === '/api/admin/end') {
         const id = Number(body.userId);

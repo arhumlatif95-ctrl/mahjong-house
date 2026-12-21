@@ -338,3 +338,8 @@ body.embedded .center { min-height: 0; padding: 1.5rem 0; }
 
 /* The hidden attribute must win over button display rules. */
 [hidden] { display: none !important; }
+
+/* Passwords */
+.pw-form { display: grid; max-width: 360px; margin-top: 1.5rem; }
+a.button { display: inline-block; text-decoration: none; padding: .55rem 1rem; border-radius: 8px; border: 1px solid var(--line, #d3c7a8); }
+a.button.primary { background: var(--felt, #1f5f3f); color: #fff; border-color: transparent; }

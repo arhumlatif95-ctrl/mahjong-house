@@ -292,3 +292,33 @@ test('memberships: sign-up details, codes from the admin, and bots-only practice
   A.ws.close(); B.ws.close();
   app.server.close();
 });
+
+test('password: admin reset gives a one-time temporary password, member must change it', { timeout: 30000 }, async () => {
+  const { app, base } = await start({ membership: true, adminUsers: ['boss'] });
+  const reg = async (username) => (await post(base, '/api/register', { username, password: 'pass1234', fullName: `${username} Khan`, phone: '+92 300 1234567', email: `${username}@example.com` })).body.token;
+  const boss = await reg('boss');
+  const sana = await reg('sana');
+  const me = async (tok) => fetch(`${base}/api/me`, { headers: { Authorization: `Bearer ${tok}` } });
+  const list = await (await fetch(`${base}/api/admin/members`, { headers: { Authorization: `Bearer ${boss}` } })).json();
+  const id = list.members.find((m) => m.username === 'sana').id;
+  // Only admins can reset.
+  assert.equal((await post(base, '/api/admin/reset-password', { userId: id }, sana)).status, 403);
+  const r = await post(base, '/api/admin/reset-password', { userId: id }, boss);
+  assert.equal(r.status, 200);
+  assert.match(r.body.tempPassword, /^[a-z]+-\d{4}$/);
+  // Her old session is signed out, and the old password no longer works.
+  assert.equal((await me(sana)).status, 401);
+  assert.equal((await post(base, '/api/login', { username: 'sana', password: 'pass1234' })).status, 401);
+  // The temporary password works and asks for a change.
+  const login = await post(base, '/api/login', { username: 'Sana', password: r.body.tempPassword });
+  assert.equal(login.status, 200);
+  const tok = login.body.token;
+  assert.equal((await (await me(tok)).json()).user.mustChangePassword, true);
+  assert.equal((await post(base, '/api/password', { current: 'wrong', next: 'newpass99' }, tok)).status, 400);
+  assert.equal((await post(base, '/api/password', { current: r.body.tempPassword, next: 'abc' }, tok)).status, 400);
+  assert.equal((await post(base, '/api/password', { current: r.body.tempPassword, next: 'newpass99' }, tok)).status, 200);
+  assert.equal((await (await me(tok)).json()).user.mustChangePassword, false);
+  assert.equal((await post(base, '/api/login', { username: 'sana', password: r.body.tempPassword })).status, 401);
+  assert.equal((await post(base, '/api/login', { username: 'sana', password: 'newpass99' })).status, 200);
+  app.server.close();
+});
