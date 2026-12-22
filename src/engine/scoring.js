@@ -119,9 +119,11 @@ function commonItems(w, rules, waits) {
   if (w.flowers.length === 0 && !hasHonor) items.push(item('noFlowerNoHonor', 'No Flowers and No Honors', P.noFlowerNoHonor));
   else if (w.flowers.length === 0) items.push(item('noFlower', 'No Flowers', P.noFlower));
   else if (!hasHonor) items.push(item('noHonor', 'No Honors', P.noHonor));
-  for (const f of w.flowers) {
-    items.push(item('flowerEach', `Flower: ${flowerSet(f) ? 'Season' : 'Flower'} ${flowerNumber(f)}`, P.flowerEach));
-    if (flowerNumber(f) === w.seatWind + 1) items.push(item('seatFlower', 'Flower of your seat', P.seatFlower));
+  // All flowers on one line: 1 each, plus 1 for each numbered for your seat.
+  if (w.flowers.length) {
+    const seat = w.flowers.filter((f) => flowerNumber(f) === w.seatWind + 1).length;
+    const pts = w.flowers.length * P.flowerEach + seat * P.seatFlower;
+    items.push(item('flowers', `Flowers: ${w.flowers.length}${seat ? ` (+${seat} for your seat's flower${seat > 1 ? 's' : ''})` : ''}`, pts));
   }
   items.push(...bouquetItems(w.flowers, rules));
 

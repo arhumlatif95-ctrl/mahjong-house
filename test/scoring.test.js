@@ -40,8 +40,9 @@ test('no flowers and no honors gives 5 instead of 1', () => {
 
 test('flowers: each flower plus seat flower; full bouquet', () => {
   const s = score('123m 456m 789p 234s 678s 55p', { win: '5p', flowers: '1234f', seatWind: 1 });
-  assert.equal(s.items.filter((i) => i.key === 'flowerEach').length, 4);
-  assert.equal(s.items.filter((i) => i.key === 'seatFlower').length, 1);
+  const fl = s.items.filter((i) => i.key === 'flowers');
+  assert.equal(fl.length, 1, 'flowers are one combined line');
+  assert.equal(fl[0].points, 4 + 1);
   assert.ok(keys(s).includes('bouquet'));
 });
 
